@@ -31,6 +31,9 @@ pr-chain = "pr_chain_kit.cli:main"
 requires = ["hatchling>=1.27"]
 build-backend = "hatchling.build"
 
+[tool.ruff.lint]
+select = ["E4", "E7", "E9", "F"]
+
 [tool.hatch.version]
 path = "pr_chain_kit/__init__.py"
 

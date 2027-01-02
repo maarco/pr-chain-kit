@@ -329,6 +329,19 @@ class SharedWakeResumeTest(unittest.TestCase):
             },
         )
 
+    def set_land_checks(self, rollup):
+        self.pc.CHECKS = ("required",)
+        self.pc.kit = SimpleNamespace(
+            PASSING_RESULTS=("SUCCESS", "SKIPPED", "NEUTRAL"),
+            check_results=lambda rows: {
+                row.get("name") or row.get("context"): row.get("conclusion") or row.get("state")
+                for row in rows or ()
+            },
+        )
+        self.pc.pr_checks = Mock(
+            return_value={"headRefOid": OLD_HEAD, "statusCheckRollup": rollup}
+        )
+
     def resume_select(self, satisfied, *, requested=False):
         """shared_select in a resume pass for a PR whose claim is parked on a person's approval."""
         parked, _saved_state = parked_snapshot()
@@ -887,6 +900,112 @@ class SharedWakeResumeTest(unittest.TestCase):
 
         self.assertTrue(allowed)
         self.assertFalse(satisfied)
+
+    def test_land_stopped_wakes_when_a_check_finishes_green_without_a_pr_update(self):
+        parked, saved_state = parked_snapshot(wake_updated_at=UPDATED_AT)
+        remote = self.remote_checkpoint(parked, saved_state)
+        self.set_land_checks(
+            [
+                {
+                    "__typename": "CheckRun",
+                    "name": "required",
+                    "status": "COMPLETED",
+                    "conclusion": "SUCCESS",
+                    "completedAt": "2026-12-14T10:02:00Z",
+                }
+            ]
+        )
+
+        with patch.object(shared_steps, "_read_remote_checkpoint", return_value=remote):
+            allowed, satisfied = shared_steps._wake_satisfied(
+                self.ctx, {"kind": "pr", "number": PR, "requested": False}, parked
+            )
+
+        self.assertTrue(allowed)
+        self.assertTrue(satisfied)
+        self.pc.pr_checks.assert_called_once_with(PR)
+
+    def test_land_stopped_check_wake_needs_a_new_check_and_green_required_checks(self):
+        cases = (
+            (
+                "no newer check",
+                [
+                    {
+                        "__typename": "CheckRun",
+                        "name": "required",
+                        "status": "COMPLETED",
+                        "conclusion": "SUCCESS",
+                        "completedAt": UPDATED_AT,
+                    }
+                ],
+            ),
+            (
+                "required check red",
+                [
+                    {
+                        "__typename": "CheckRun",
+                        "name": "required",
+                        "status": "COMPLETED",
+                        "conclusion": "FAILURE",
+                        "completedAt": "2026-12-14T10:02:00Z",
+                    }
+                ],
+            ),
+            (
+                "required check running",
+                [
+                    {
+                        "__typename": "CheckRun",
+                        "name": "required",
+                        "status": "IN_PROGRESS",
+                        "conclusion": None,
+                    }
+                ],
+            ),
+        )
+        for name, rollup in cases:
+            with self.subTest(name=name):
+                parked, saved_state = parked_snapshot(wake_updated_at=UPDATED_AT)
+                remote = self.remote_checkpoint(parked, saved_state)
+                self.set_land_checks(rollup)
+
+                with patch.object(
+                    shared_steps, "_read_remote_checkpoint", return_value=remote
+                ):
+                    allowed, satisfied = shared_steps._wake_satisfied(
+                        self.ctx,
+                        {"kind": "pr", "number": PR, "requested": False},
+                        parked,
+                    )
+
+                self.assertTrue(allowed)
+                self.assertFalse(satisfied)
+
+    def test_land_stopped_check_wake_respects_the_per_head_landing_limit(self):
+        parked, saved_state = parked_snapshot(
+            land_tries={OLD_HEAD: 3}, wake_updated_at=UPDATED_AT
+        )
+        remote = self.remote_checkpoint(parked, saved_state)
+        self.set_land_checks(
+            [
+                {
+                    "__typename": "CheckRun",
+                    "name": "required",
+                    "status": "COMPLETED",
+                    "conclusion": "SUCCESS",
+                    "completedAt": "2026-12-14T10:02:00Z",
+                }
+            ]
+        )
+
+        with patch.object(shared_steps, "_read_remote_checkpoint", return_value=remote):
+            allowed, satisfied = shared_steps._wake_satisfied(
+                self.ctx, {"kind": "pr", "number": PR, "requested": False}, parked
+            )
+
+        self.assertTrue(allowed)
+        self.assertFalse(satisfied)
+        self.pc.pr_checks.assert_not_called()
 
     def test_historical_remote_checkpoint_without_timestamp_fails_closed_for_update(self):
         parked, saved_state = parked_snapshot(wake_updated_at=None)

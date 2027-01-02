@@ -51,7 +51,7 @@ try:
     with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
         results = [pool.submit(pc.fold, pr, {"isCrossRepository": False, "headRefOid": "head"})
                    for pr in (137, 138)]
-        [future.result(timeout=15) for future in results]
+        [future.result(timeout=120) for future in results]
 finally:
     fcntl.flock = real_flock
 

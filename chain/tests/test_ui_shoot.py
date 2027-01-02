@@ -13,6 +13,9 @@ class Page:
         self.shots = []
         self.reloads = 0
 
+    def on(self, *_args):
+        pass
+
     def goto(self, *_args, **_kwargs):
         pass
 
@@ -77,10 +80,8 @@ sync_api.TimeoutError = PlaywrightTimeout
 playwright = types.ModuleType("playwright")
 playwright.sync_api = sync_api
 sys.modules.update({"playwright": playwright, "playwright.sync_api": sync_api})
-load_average = types.ModuleType("system_load")
-load_average.one_minute_load_per_core = lambda: 4.25
-sys.modules["system_load"] = load_average
 quality = types.ModuleType("screenshot_quality")
+quality.one_minute_load_per_core = lambda: 4.25
 quality_calls = {}
 
 

@@ -381,13 +381,21 @@ class EveryUnreadableThingLeavesAReason(unittest.TestCase):
                 NEEDS_PERSON_LABEL="chain/needs-person",
                 state_path=lambda _number: save,
             )
-            with mock.patch.object(shared_steps.config, "SHARED_CONFIG", {}), mock.patch.multiple(
+            with (
+                mock.patch.object(shared_steps.config, "SHARED_CONFIG", {}),
+                mock.patch.object(
+                    shared_steps,
+                    "_stacked_reason",
+                    side_effect=AssertionError("preview rows without same-repository metadata are not stacked"),
+                ),
+                mock.patch.multiple(
                     shared_steps,
                     _open_prs=lambda *_args, **_kwargs: [row],
                     _open_issues=lambda *_args: [],
                     _settings=lambda *_args: {"priority_order": []},
                     _rank_open_prs=lambda *_args: None,
                     _pr_is_candidate=lambda *_args: False,
+                ),
             ):
                 result = shared_steps.preview_prs(pc)
 

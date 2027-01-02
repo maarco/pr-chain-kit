@@ -18,6 +18,18 @@ assert app["missing"] == ["contents:write"], app
 assert app["excessive"] == ["administration:write"], app
 assert not app["ok"], app
 
+unknown_level = permissions.check_app_permissions({"contents": "write", "pull_requests": "write",
+                                                  "issues": "write", "checks": "read",
+                                                  "workflows": "banana"})
+assert unknown_level["unverifiable"] == ["workflows:banana"], unknown_level
+assert not unknown_level["ok"], unknown_level
+
+null_level = permissions.check_app_permissions({"contents": "write", "pull_requests": "write",
+                                               "issues": "write", "checks": "read",
+                                               "workflows": None})
+assert null_level["unverifiable"] == ["workflows:None"], null_level
+assert not null_level["ok"], null_level
+
 scopes = permissions.check_oauth_scopes(["repo", "workflow", "admin:org"])
 assert scopes["missing"] == [], scopes
 assert scopes["excessive"] == ["admin:org"], scopes

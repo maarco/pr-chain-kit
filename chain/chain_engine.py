@@ -235,8 +235,9 @@ def run(g, pr, a, from_gate=False, approved=None, seed=None, flow=None, *, entry
     chain_steps.init(ctx)
     shared_steps.init(ctx)
     work = getattr(pc, "WORK", None) if not pc.DRY else None
+    startup_owner = SimpleNamespace(kind="pr", number=pr, generation="startup") if type(pr) is int and pr > 0 else None
     with shared_activity.Activity(work) as activity:
-        return _run_nodes(ctx, a, flow["start"], nodes, ends, activity)
+        return _run_nodes(ctx, a, flow["start"], nodes, ends, activity, startup_owner)
 
 
 class ModelLimit(Exception):
@@ -256,7 +257,7 @@ def _finish(ctx, status, end):
     return result
 
 
-def _run_nodes(ctx, a, start, nodes, ends, activity):
+def _run_nodes(ctx, a, start, nodes, ends, activity, startup_owner=None):
     pc, limits = ctx.pc, ctx.limits
     at, steps = start, 0
     while True:
@@ -305,7 +306,10 @@ def _run_nodes(ctx, a, start, nodes, ends, activity):
             activity.clear()
             at = "CLAIMED"
             continue
-        activity.update(ctx.shared.owner, at)
+        owner = ctx.shared.owner
+        if owner is not None:
+            startup_owner = None
+        activity.update(owner if owner is not None else startup_owner, at)
         # chain_steps holds the workflow's handlers (claim, seed, fold_main, land, ...), so it is looked up first.
         # The shared registry contains only the split-manifest handlers, while validation uses the merged registry above.
         handler = chain_steps.STEPS.get(node["do"])

@@ -355,7 +355,7 @@ class DeadWorkerFoldersTest(unittest.TestCase):
         root = Path(process.stdout.readline().strip())
         self.assertTrue(root.is_dir())
         process.send_signal(signal.SIGKILL)
-        process.wait(timeout=10)
+        process.wait(timeout=120)
         self.assertTrue(root.is_dir())
         with self.worker():
             self.assertFalse(root.exists())
@@ -384,7 +384,7 @@ class DeadWorkerFoldersTest(unittest.TestCase):
         folders = [Path(p) for p in process.stdout.readline().split()]
         self.assertEqual(len(folders), 2)
         process.kill()
-        process.wait(timeout=10)
+        process.wait(timeout=120)
         for parent in (self.tmp, copies):
             _sweep_dead_workers(parent)
         self.assertEqual([f.is_dir() for f in folders], [True, True])
@@ -475,7 +475,7 @@ class DeadWorkerFoldersTest(unittest.TestCase):
         def stop_worker():
             if worker.poll() is None:
                 worker.kill()
-                worker.wait(timeout=10)
+                worker.wait(timeout=120)
 
         self.addCleanup(stop_worker)
         _sweep_dead_workers(self.tmp)

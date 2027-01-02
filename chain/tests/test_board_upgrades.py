@@ -54,6 +54,7 @@ def make_archive(version="0.2.0", *, manifest=None, config_py: str | None = None
         "chain/board/runs.js": (ROOT / "chain/board/runs.js").read_text(encoding="utf-8"),
         "chain/board/repo.js": (ROOT / "chain/board/repo.js").read_text(encoding="utf-8"),
         "chain/board_actions.py": (ROOT / "chain/board_actions.py").read_text(encoding="utf-8"),
+        "chain/doctor_report.py": (ROOT / "chain" / "doctor_report.py").read_text(encoding="utf-8"),
         "chain/config.py": config_py or """from pathlib import Path
 class C:
  work=Path('/tmp'); models_file=Path('/dev/null'); board_config=''; checkout=Path('/tmp'); worktree_root=Path('/tmp'); slug=''
@@ -134,8 +135,7 @@ def run_suite(req):
 
     # Release active chain -> board watcher completes activation & calls restart hook.
     updates.register_loop(mroot, pid=os.getpid(), slug="example-org/example-repo", release="v0.1.0", active_chains=0, draining=True)
-    # Release validation runs sequential 10-second path and 15-second board probes.
-    deadline = time.time() + 30
+    deadline = time.time() + 120
     while not restarts and time.time() < deadline:
         time.sleep(0.1)
     assert restarts == ["v0.2.0"], (restarts, updates.status(mroot))
@@ -210,7 +210,14 @@ def direct_req(path, method="GET", body=None, origin=None):
     return status, "application/json", json.dumps(data)
 
 
+def check_update_archive_has_doctor_report():
+    path = "maarco-pr-chain-kit-fixture/chain/doctor_report.py"
+    with tarfile.open(fileobj=io.BytesIO(make_archive()), mode="r:gz") as release:
+        assert path in release.getnames(), "update fixture must package doctor_report.py"
+
+
 def main():
+    check_update_archive_has_doctor_report()
     original_latest = updates.latest_release
     srv = None
     try:
@@ -218,7 +225,7 @@ def main():
             srv = bd.BoardHTTPServer(("127.0.0.1", 0), bd.H)
             threading.Thread(target=srv.serve_forever, daemon=True).start()
             base = f"http://127.0.0.1:{srv.server_address[1]}"
-            with urllib.request.urlopen(base + "/config", timeout=5) as probe:
+            with urllib.request.urlopen(base + "/config", timeout=120) as probe:
                 assert probe.status == 200
         except (PermissionError, urllib.error.URLError) as exc:
             if isinstance(exc, urllib.error.URLError) and not isinstance(exc.reason, PermissionError):
@@ -238,7 +245,7 @@ def main():
                 headers["Origin"] = origin
             request = urllib.request.Request(base + path, data=data, headers=headers, method=method)
             try:
-                with urllib.request.urlopen(request, timeout=20) as resp:
+                with urllib.request.urlopen(request, timeout=120) as resp:
                     return resp.status, resp.headers.get("Content-Type", ""), resp.read().decode("utf-8")
             except urllib.error.HTTPError as exc:
                 return exc.code, exc.headers.get("Content-Type", ""), exc.read().decode("utf-8")

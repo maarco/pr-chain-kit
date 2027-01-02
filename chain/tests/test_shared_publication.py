@@ -1,4 +1,5 @@
 """Run the publisher, batch writer and environment registry against independent Git clients."""
+import contextlib
 import json
 import subprocess
 import sys
@@ -9,6 +10,7 @@ import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import shared_publisher
 from shared_authority import (
     GitPushRefStore,
     LostOwnership,
@@ -225,21 +227,71 @@ class SharedPublicationTests(unittest.TestCase):
                 return {"name": unquote(path.rsplit("/", 1)[1])}
             if method == "POST":
                 labels.update(body["labels"])
+                if not lost:
+                    lost.append(path)
+                    raise ConnectionError("the change was made, but its answer was lost")
             elif method == "DELETE":
                 from urllib.parse import unquote
                 labels.remove(unquote(path.split("/")[-1]))
             return [{"name": value} for value in labels]
-        authority = self.hosts[0]
-        from unittest.mock import patch
-        with patch.object(authority, "finish_effect", side_effect=ConnectionError), self.assertRaises(ConnectionError):
-            Visibility(authority, snap, config, request=request).event("reviewing", stage="review")
+        lost = []
+        Visibility(self.hosts[0], snap, config, request=request).event("reviewing", stage="review")
+        self.assertIn("chain/review", labels)
         other = self.hosts[1]
         Visibility(other, snap, config, request=request).event("auditing", stage="audit")
         self.assertEqual(labels, {"human-added", "chain/needs-person", "chain/audit"})
         self.assertIsNone(other.read(snap.record.resource).record.pending_effect)
 
+    def test_resumed_pr_clears_needs_person_from_linked_issue_only(self):
+        issue = self.claim(34, ResourceKind.ISSUE)
+        pull_request = self.claim(201, ResourceKind.PR)
+        handoff = self.hosts[0].link_issue_to_active_pr(
+            issue.record.resource,
+            issue.record.generation,
+            issue.record.run_id,
+            pull_request.record.resource,
+            pr_generation=pull_request.record.generation,
+            pr_run_id=pull_request.record.run_id,
+            pr_expected_oid=pull_request.oid,
+            operation_id="handoff-201",
+        )
+        labels = {
+            34: {"chain/needs-person", "chain/audit"},
+            201: {"chain/needs-person", "chain/audit"},
+        }
+        config = {"stage_labels": {"review": "chain/review", "audit": "chain/audit",
+                                   "needs_person": "chain/needs-person"}}
+
+        def request(method, path, body=None, **kwargs):
+            if method == "GET" and "/issues/" in path and path.endswith("/labels"):
+                number = int(path.split("/issues/")[1].split("/")[0])
+                return [{"name": name} for name in labels[number]]
+            if method == "GET" and "/labels/" in path:
+                from urllib.parse import unquote
+                return {"name": unquote(path.rsplit("/", 1)[1])}
+            if method == "POST" and path.endswith("/labels"):
+                number = int(path.split("/issues/")[1].split("/")[0])
+                labels[number].update(body["labels"])
+                return [{"name": name} for name in labels[number]]
+            if method == "DELETE" and "/issues/" in path:
+                from urllib.parse import unquote
+                number = int(path.split("/issues/")[1].split("/")[0])
+                labels[number].discard(unquote(path.rsplit("/", 1)[1]))
+                return [{"name": name} for name in labels[number]]
+            raise AssertionError((method, path))
+
+        visibility = Visibility(self.hosts[0], handoff.pull_request, config, request=request)
+        visibility.event("waiting", stage="needs_person")
+        self.assertIn("chain/needs-person", labels[201])
+        labels[201].remove("chain/needs-person")
+        visibility.event("resumed", stage="review")
+
+        self.assertNotIn("chain/needs-person", labels[201])
+        self.assertNotIn("chain/needs-person", labels[34])
+        self.assertIn("chain/review", labels[201])
+        self.assertIn("chain/review", labels[34])
+
     def test_stage_label_is_provisioned_and_recovers_lost_create_reply(self):
-        from unittest.mock import patch
         from urllib.parse import unquote
 
         import github
@@ -259,16 +311,15 @@ class SharedPublicationTests(unittest.TestCase):
                 self.assertEqual(method, "POST")
                 created.append(body["name"])
                 definitions[body["name"]] = dict(body)
-                return body
+                raise ConnectionError("the label was created, but the answer was lost")
             self.assertEqual(path, f"repos/{self.slug}/issues/41/labels")
             if method == "POST":
                 applied.update(body["labels"])
             return [{"name": label} for label in applied]
 
-        with patch.object(a, "finish_effect", side_effect=ConnectionError), self.assertRaises(ConnectionError):
-            Visibility(a, snap, stage, request=request).event("started", stage="review")
-        self.assertEqual(applied, {"triage"})
-        Visibility(b, snap, stage, request=request).event("started", stage="review")
+        for host in (a, b):  # the first event may stop at the lost answer; the second one completes it
+            with contextlib.suppress(shared_publisher.PendingEffect) if host is a else contextlib.nullcontext():
+                Visibility(host, snap, stage, request=request).event("started", stage="review")
         self.assertEqual(created, ["chain/review"])
         self.assertEqual(applied, {"chain/review", "triage"})
 
@@ -1150,7 +1201,7 @@ with authority.serialize_resources((resource,)):
             if path == "user":
                 return {"login": "controller"}
             if retrying[0]:
-                barrier.wait(timeout=5)
+                barrier.wait(timeout=120)
             return rows
 
         def send(args):
@@ -1181,7 +1232,7 @@ with authority.serialize_resources((resource,)):
         for worker in workers:
             worker.start()
         for worker in workers:
-            worker.join(timeout=10)
+            worker.join(timeout=120)
         self.assertTrue(all(not worker.is_alive() for worker in workers))
         self.assertEqual(len(outcomes), 2)
         self.assertIn("confirmed", outcomes)

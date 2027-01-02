@@ -29,4 +29,11 @@ for self_hosted, cores, expected in (("true", 12, 3), ("false", 12, 12), ("true"
 resume = (ROOT / "chain/tests/test_shared_resume_integration.py").read_text()
 limit = re.search(r"def wait_for\(path: Path, process: subprocess\.Popen, timeout: float = (\d+)\)", resume)
 assert limit and int(limit.group(1)) >= 120, "wait_for must allow at least 120 seconds per marker"
+
+shared_cli = (ROOT / "chain/tests/test_shared_transport_cli.py").read_text()
+child = re.search(r"(?ms)^    def run_child\(self, mode\):\n(.*?)(?=^    def test_)", shared_cli)
+child_timeout = re.search(r"\btimeout=(\d+),", child.group(1)) if child else None
+assert child_timeout and int(child_timeout.group(1)) >= 180, (
+    "the shared macOS runner needs up to 180 seconds for a transport CLI child"
+)
 print("PASS")

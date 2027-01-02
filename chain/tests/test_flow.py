@@ -138,7 +138,8 @@ for const, key in (("RETRY_CAP", "retry_cap"), ("LAND_TRIES", "land_tries"), ("D
                    ("LAND_FIX_CAP", "land_fix_cap"), ("REDESIGN_TRIES", "redesign_tries"), ("REST_STOP", "rest_stop")):
     check(f"{const} equals flow.json {key}", getattr(pc, const), limits[key]["value"])
 for flag, key in (("max-rounds", "max_rounds"), ("max-audits", "max_audits"), ("max-ui", "max_ui")):
-    check(f"--{flag} defaults to flow.json {key}", bool(re.search(rf'"--{flag}", type=int, default=LIM\["{key}"\]', text)), True)
+    check(f"--{flag} validates caps and defaults to flow.json {key}",
+          bool(re.search(rf'"--{flag}", type=limit_arg, default=LIM\["{key}"\]', text)), True)
 
 # ---- labels and roles
 labels = flow["labels"]

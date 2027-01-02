@@ -20,7 +20,35 @@ Every stop has a named end state (`MERGED`, `AWAIT-HUMAN`, `RESTING`, `CI-RED`, 
 
 ![One pull request: chain state, linked issue, review conversation and every step it took](https://raw.githubusercontent.com/maarco/pr-chain-kit/main/docs/images/pull-requests.png)
 
+## Issues
+
+`pr-chain auto` takes a free PR first, then builds a ready issue into a draft PR, and scouts if no issue is ready. A
+`priority/p0` or `priority/p1` issue goes before a PR of lower priority.
+Use `pr-chain issue <n>` to build one issue directly or `pr-chain scout` to scout directly. See
+[the operator guide](docs/OPERATOR.md#commands).
+
 ## Setup
+
+### Guided setup
+
+Open your repository in Claude Code (2.1.275 or later) and type:
+
+```text
+/plugin install pr-chain --marketplace maarco/pr-chain-kit
+/pr-chain:setup
+```
+
+The agent checks the requirements, installs the command, detects your repository, asks only what it cannot detect,
+writes the configuration, puts any missing repository files in a pull request, and stops after a dry run. Nothing is
+merged until you say so.
+
+With Codex or another agent, give it this instruction:
+
+```text
+Read https://raw.githubusercontent.com/maarco/pr-chain-kit/main/plugin/skills/setup/SKILL.md and follow it to set up pr-chain on this repository.
+```
+
+The manual steps follow.
 
 ### 1. Prepare the target repository and accounts
 
@@ -94,12 +122,16 @@ Edit `settings.json` in your configuration folder. Its sections and keys are the
   authors are picked. Check names must match GitHub exactly. Each author needs a non-author approver with access.
 - Write a project field guide with the repo map, local test commands, and paths agents must not touch;
   set `[project] field_guide` to its path.
-- The shipped `models.json` selects Claude commands for every stage. To use Codex, edit the stage entries in the
-  copied `models.json` to `cmd:` names from the adjacent `commands.json`, or use the board. Check the command, model,
-  shell and CLI login work in your environment. See [model settings](docs/OPERATOR.md#commands).
-- Reviewers run in a read-only sandbox by default: `sandbox-exec` on macOS, bubblewrap (`bwrap`) on Linux.
-  `[agent] require_sandbox = false` lets them run without one; the chain then relies on a post-run clean-worktree check,
-  which does not prevent writes. Optional Linux sandbox profiles are described in the config template.
+- The shipped `models.json` runs every stage (build, scout, review, fix, gate, addendum, ui, escalate, redesign) on
+  Codex (`codex-luna-max`). To use Claude or another model, edit the stage entries in the copied `models.json` to `cmd:` names from the adjacent
+  `commands.json`, or use the board. Check the command, model, shell and CLI login work in your environment. See
+  [model settings](docs/OPERATOR.md#commands).
+- Choose where agents run. The default, `[runner] type = "local"`, needs Linux with bubblewrap (`bwrap`), and pr-chain
+  takes no work without it. On a Mac, set `type = "host"`, which uses your own commands and logins, or `"container"`.
+- With `host`, reviewers run under macOS `sandbox-exec` or Linux `bwrap` with writes to the checkout denied. When
+  neither is installed they refuse to start unless `[agent] require_sandbox = false`; then only the post-run
+  clean-worktree check guards, and a reviewer that changed the worktree has its verdict thrown out. Optional named
+  sandbox profiles need `bwrap`; the config template describes them.
 - Set `[ui] enabled = false` if you do not want UI review. Otherwise configure a project-specific stack script,
   frontend and screenshot settings; the template's example stack serves the kit's board, not your application.
 - Review `[changelog]`, `[labels]`, and `[limits]` for your repo. Agents run unattended with permission prompts off;
@@ -163,14 +195,14 @@ user config; `PR_CHAIN_CONFIG` wins over both. From a clone, board prompt edits 
 |---|---|
 | `[repo] run_prefix` | Prefix for the merge-time lint and test commands, e.g. `["uv", "run", "--project", "{wt}", "--"]`. Empty: the configured python. |
 | `[paths] models_file` | Which model runs each stage (`commands.json` and `profiles.json` sit beside it). The board edits the same file. `init` points it at `~/.config/pr-chain/`. |
-| `[agent] require_sandbox` | Reviewers run under macOS `sandbox-exec` or Linux `bwrap` with writes to the checkout denied. With `false` they can run without a sandbox, and a reviewer that changed the worktree has its verdict thrown out. |
+| `[agent] require_sandbox` | For the `host` runner. Reviewers run under macOS `sandbox-exec` or Linux `bwrap` with writes to the checkout denied. Set this to `false` only when neither is installed: then a reviewer that changed the worktree has its verdict thrown out. |
 | `[ui] enabled` | `false` skips UI review, screenshots and the app stack. |
 | `[ui] load_per_core_limit` | UI screenshot checks wait and release their PR slot while the one-minute host load per core is above this positive finite limit (default `3`). |
 | `[ui] frontend_dir` | Frontend folder whose lockfile determines stage dependencies. Matching lockfiles share a cached install; differing lockfiles get a stage-local `npm ci`. Old shared installs remain available to running stages. |
 | `[ui] build_dirs` | Folders the UI reviewer may build in, by default `dist` in the frontend folder. The host UI stage also gets writable Vite caches in its private dependencies. |
 | `[notify] command` | Pages you when the loop is down, called with one message argument. |
 | `[limits]` | Overrides any limit in `chain/flow.json`, e.g. `prs_at_once = 3` (PRs worked on at once) or `max_rounds = 4`. An unknown name is an error. |
-| `[runner]` | Opt-in local container or SSH execution for stage agents. The default `local` keeps the current controller execution. |
+| `[runner]` | Where stage agents run. The default `local` needs Linux with `bwrap`; `host` also works on a Mac; `container` needs a local Docker image. |
 
 Agents run unattended with permission prompts off (`--dangerously-skip-permissions` /
 `--dangerously-bypass-approvals-and-sandbox` in `chain/commands.json`). Run the chain on a machine
@@ -197,10 +229,14 @@ an approved PR's branch is left alone:
 4. Main moves or a PR gets a new push: the batch PR is closed and planned again. A pushed PR runs its chain again. A
    batch PR closed by someone else is planned again on the next lap. That close, like the three at the end of step 3,
    is a strike for each waiting PR's head; a second strike at the same head rests the PR instead of planning it again.
+   The unfinished GitHub Actions runs of a closed batch are cancelled, except one that is working on a self-hosted runner.
 5. Red checks: the PRs are split in half and each half gets its own batch; a single red PR goes to a fixer, and rests
    when the same head is red a second time.
 6. A PR that clashes with main, or whose base is older than the limit, takes main through the chain. A PR that clashes
    only with another ready PR (or is stacked on another branch) waits; `batch.json` in the work folder lists it as held.
+7. A green batch waits while an open same-repository `release/*` PR has been updated in the last 24 hours. The batch
+   PR gets a comment with the reason, and `resume` checks again. A release PR merge or close resumes the batch; so
+   does 24 hours without a release PR update. Fork release branches do not hold batches.
 
 While a PR waits, `<work>/exclude.txt` keeps it out of batches (it stays `BATCH-READY`). A hold or blocking label, a
 removed human-approval label, a draft or a withdrawn review ends it `NEEDS-PERSON`. Either one closes an open batch
@@ -213,6 +249,7 @@ Known limit: if main moves faster than one batch's CI takes, batches keep restar
 | `mode` | `"pr"` | `"pr"` lands each PR on its own; `"batch"` lands them together |
 | `max_base_age_hours` | `48` | a PR whose merge-base with main is older than this takes main once |
 | `merge_bot_wait_seconds` | `0` | both modes: seconds a merge bot of the repository gets to merge an approved PR before pr-chain does (up to 900) |
+| `merge_confirm_wait_seconds` | `30` | seconds to retry checking that a confirmed merge commit reached the base branch (0 to 300) |
 | `batch_branch_prefix` | `"merge-flow/batch"` | the batch branch is `<prefix>-<UTC yyyymmdd-HHMMSS>` |
 
 The account that opens the batch PR (your default `gh` login) must differ from its approver
@@ -224,13 +261,22 @@ Roll back with `mode = "pr"`: `resume` then lands every `BATCH-READY` PR on its 
 
 ```
 pr-chain.toml        the commented config template
-pr_chain_kit/        the `pr-chain` command (init, board, loop, path; everything else goes to bin/pr-chain)
-bin/                 pr-chain, pr-chain-loop, pr-chain-board, worktree-janitor
-chain/               flow.json, prompts/, models.json, commands.json, board pages, tests/
+pr_chain_kit/        the `pr-chain` command (init, migrate-config, board, loop, janitor, updates, permissions,
+                     validate-config, path; the rest goes to bin/pr-chain)
+bin/                 pr-chain, pr-chain-loop, pr-chain-board, pr-chain-check-config, worktree-janitor
+chain/               flow.json, prompts/, models.json, commands.json, board pages, tests/, ENGINE.md
 agent-kit/           helpers the chain imports: kit.py, land/ (fold, land_pr, changelog_merge)
 starter-pack/        CI workflows, DoD gate, branch protection, changelog-fragment rule
 vendor/three/        three.js r186 (MIT) for the board's loop drawing
-docs/                OPERATOR.md (running it), design.md (why it is built this way), PROOF.md
+docs/                OPERATOR.md (running it), RUNNERS.md (stage runners), design.md (why it is built
+                     this way), PROOF.md, specs/
+changes/             issue-specific added, changed, or fixed fragments folded into the generated changelog
+examples/            kit_ui_stack.py, the template's example [ui] stack script
+tests/               browser proof scripts (.mjs) for board behavior
+proofs/              issue-specific screenshots and visual verification artifacts
+.github/             the tests of every pull request, the nightly release and the release workflow
+.claude-plugin/      marketplace.json
+plugin/              plugin/.claude-plugin/plugin.json, plugin/skills/setup/SKILL.md
 ```
 
 ## Tests
@@ -240,7 +286,9 @@ for t in chain/tests/test_*.py; do python3 -B "$t"; done
 python3 -m pytest -q $(python3 -B chain/check_test_discovery.py)   # the modules that only run under pytest
 ```
 
-The suite uses scratch repositories; tests may run real tools, downloads and a browser, but never need a GitHub login.
+CI runs the same files in parallel, then the pytest-only modules (`python -B chain/check_test_discovery.py` lists them)
+and `starter-pack/tests`. The suite uses scratch repositories; tests may run real tools, downloads and a browser, but
+never need a GitHub login.
 
 ## Contributing
 

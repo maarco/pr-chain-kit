@@ -1,5 +1,6 @@
-"""Small PNG quality checks shared by the UI shooter and review gate."""
+"""Small checks shared by the UI shooter and review gate: PNG quality, and how busy the host is."""
 
+import os
 import struct
 import zlib
 from pathlib import Path
@@ -10,6 +11,18 @@ VALID_DEPTHS = {0: (1, 2, 4, 8, 16), 2: (8, 16), 3: (1, 2, 4, 8), 4: (8, 16), 6:
 ADAM7 = ((0, 0, 8, 8), (4, 0, 8, 8), (0, 4, 4, 8), (2, 0, 4, 4), (0, 2, 2, 4), (1, 0, 2, 2), (0, 1, 1, 2))
 BLANK_REASON = "blank or unreadable"
 UNCHECKED_REASON = "screenshot format not checkable (16-bit or interlaced PNG); re-shoot as an 8-bit non-interlaced PNG"
+
+
+def one_minute_load_per_core():
+    """Return the host's one-minute load divided by its logical CPUs, or None when unavailable."""
+    try:
+        load = os.getloadavg()[0]
+        cores = os.cpu_count()
+        if cores is None or cores < 1:
+            return None
+        return load / cores
+    except (AttributeError, OSError, TypeError, ValueError):
+        return None
 
 
 def expected_data_size(width, height, bits_per_pixel, interlace):
@@ -129,6 +142,8 @@ def screenshot_color_count(path, limit=5):
             for index in range(0, row_size, channels):
                 if color_type == 0:
                     gray = row[index]
+                    if transparency and len(transparency) == 2 and gray == struct.unpack(">H", transparency)[0]:
+                        continue
                     color = (gray, gray, gray)
                 elif color_type == 2:
                     color = tuple(row[index:index + 3])

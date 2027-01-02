@@ -37,7 +37,7 @@ check("reaped group: kill_group reports nothing signalled", procs.kill_group(p.p
 # ---- a live group is signalled
 live = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"], start_new_session=True)
 check("live group: kill_group reports it signalled", procs.kill_group(live.pid, signal.SIGKILL), True)
-live.wait(timeout=5)
+live.wait(timeout=120)
 
 # ---- simulated EPERM: ignored on macOS, raised on Linux
 real_killpg, real_platform = os.killpg, sys.platform

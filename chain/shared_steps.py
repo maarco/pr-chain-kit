@@ -27,6 +27,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import config
+import issue_branches
 import place_log
 from github import Limited
 from shared_authority import RefStoreError
@@ -618,8 +619,7 @@ def _publish_checkpoint_from_worktree(ctx, owner, path, *, pinned_head=None):
         _visibility(
             ctx,
             owner,
-            f"checkpoint:{operation_id}",
-            stage=str(ctx.node or "selection"),
+            f"checkpoint:{operation_id}",  # no stage: the step set its label when it began, and an ended run has set its last one (#1055)
             message=f"confirmed checkpoint for {owner.kind} #{owner.number}",
         )
     return result
@@ -1454,6 +1454,71 @@ def _targets_configured_base(ctx, pr):
     return pr.get("baseRefName") == ctx.pc.CFG.branch and pr.get("isCrossRepository") is False
 
 
+def _stacked_state(ctx, pr, *, fresh=False):
+    """(why a stacked pull request stays parked or None, the merged pull request that owned its base or None)."""
+    branch, base = ctx.pc.CFG.branch, pr.get("baseRefName")
+    if base == branch:
+        return None, None
+    read = getattr(ctx.pc, "base_branch_prs", None)
+    try:
+        owners = [
+            row for row in (read(base, fresh=fresh) if callable(read) and base else []) if isinstance(row, dict)
+        ]
+    except (RuntimeError, OSError, ValueError) as exc:  # an unread base is never taken for a merged one
+        return f"stacked on {base}: its pull request could not be read ({str(exc)[:80]})", None
+    for row in owners:
+        if row.get("state") == "OPEN":
+            return f"stacked on {base}: waits for #{row.get('number')} to merge", None
+    if owners:
+        owner = max(owners, key=lambda row: row.get("number", 0))
+        if owner.get("state") == "MERGED" and owner.get("baseRefName") == branch:
+            head_oid = owner.get("headRefOid")
+            read_branch = getattr(ctx.pc, "gh_json", None)
+            repo = getattr(ctx.pc, "REPO", None)
+            if not isinstance(head_oid, str) or not callable(read_branch) or not repo:
+                return f"stacked on {base}: its merged owner could not be confirmed; a person sets the base", None
+            from urllib.parse import quote
+
+            try:
+                branch_row = read_branch("api", f"repos/{repo}/branches/{quote(base, safe='')}")
+            except (RuntimeError, OSError, ValueError) as exc:
+                return f"stacked on {base}: its branch could not be read after #{owner.get('number')} merged ({str(exc)[:80]})", None
+            current_head = (branch_row.get("commit") or {}).get("sha") if isinstance(branch_row, dict) else None
+            if current_head != head_oid:
+                return f"stacked on {base}: its head changed after #{owner.get('number')} merged; a person sets the base", None
+            return None, owner.get("number")
+        return f"stacked on {base}: #{owner.get('number')} did not merge into {branch}; a person sets the base", None
+    return f"stacked on {base}: no pull request owns that branch; a person sets the base", None
+
+
+def _stacked_reason(ctx, pr):
+    """None when the pull request targets the configured base, or the pull request that owned its base branch merged
+    there (#764: parking had no end, so such a pull request was never taken up); else why it stays parked."""
+    return _stacked_state(ctx, pr)[0]
+
+
+def _retarget_stacked(ctx, number, info):
+    """Under this run's claim, move a stacked pull request to the configured base once the pull request that owned
+    its base branch merged there. GitHub does it only when the merged branch is deleted (#764). True when moved."""
+    pc = ctx.pc
+    branch, base = pc.CFG.branch, info.get("baseRefName")
+    if info.get("isCrossRepository") is not False or base == branch:
+        return False
+    reason, merged = _stacked_state(ctx, info, fresh=True)
+    if reason or merged is None:
+        return False
+    try:
+        moved = pc.move_pr_base(number)
+        refused = (moved.stderr or moved.stdout or "").strip() if moved.returncode else None
+    except RuntimeError as exc:  # the publisher could not confirm it; the next run tries again
+        refused = str(exc)
+    if refused is not None:
+        pc.log(f"PR #{number}: base stays {base}: the move to {branch} was not confirmed: {refused[:140]}")
+        return False
+    pc.log(f"PR #{number}: base moved from {base} to {branch}: #{merged}, which owned {base}, merged")
+    return True
+
+
 def _missing_capability_reason(reason):
     if not isinstance(reason, str):
         return False
@@ -1562,7 +1627,10 @@ def _person_park(ctx, number, snapshot):
     since. With no claim at all, only a run from before shared claims counts ("end", not "shared-end")."""
     lifecycle = "released" if snapshot is None else _claim_lifecycle(snapshot)
     if lifecycle == "released":
-        end = ctx.pc.last_end(number)
+        read_end = getattr(ctx.pc, "last_end", None)
+        if not callable(read_end):
+            return None
+        end = read_end(number)
         if snapshot is None:
             ours = end.get("stage") == "end"
         else:
@@ -1577,8 +1645,21 @@ def _person_park(ctx, number, snapshot):
         return None
     wake_ms = _record_value(snapshot, "wake_updated_at_utc_ms")
     condition = (_record_value(snapshot, "wake_condition") or "").removeprefix("status:")
-    if condition != "NEEDS-PERSON" or type(wake_ms) is not int:
+    if condition != "NEEDS-PERSON":
         return None
+    if type(wake_ms) is not int:
+        # Older shared parks omitted the wake time; their claim commit is the shared park boundary.
+        try:
+            oid = getattr(snapshot, "oid", None)
+            commit_time = getattr(getattr(_authority(ctx), "store", None), "commit_time_utc_ms", None)
+            if not isinstance(oid, str) or not callable(commit_time):
+                return str(_record_value(snapshot, "park_reason") or ""), float("inf")
+            wake_ms = commit_time(oid)
+        except Exception:  # noqa: BLE001 -- without a park time a label removal cannot safely release the claim
+            return str(_record_value(snapshot, "park_reason") or ""), float("inf")
+        if type(wake_ms) is not int or wake_ms < 1:
+            return str(_record_value(snapshot, "park_reason") or ""), float("inf")
+        # Keep the commit timestamp as the boundary; compare label events at their available precision.
     return str(_record_value(snapshot, "park_reason") or ""), wake_ms / 1000
 
 
@@ -1721,7 +1802,9 @@ def _pr_is_candidate(ctx, pr):
         (pr.get("author") or {}).get("login")
     ):
         return False
-    if not _targets_configured_base(ctx, pr):
+    if not _targets_configured_base(ctx, pr) and (
+        pr.get("isCrossRepository") is not False or _stacked_reason(ctx, pr)
+    ):
         return False
     branch = pr.get("headRefName") or ""
     if pc.exclusion(n, branch) or pc.batch_pr_reason(n, branch):
@@ -1761,13 +1844,40 @@ def _pr_is_candidate(ctx, pr):
         or status == "MERGED"
     ):
         return False
-    if state.get("status") == "NEEDS-PERSON" and not _is_configuration_park(ctx, state):
+    shared = getattr(ctx, "shared", None)
+    if shared is not None and getattr(shared, "enabled", False):
+        local_person_park = (
+            state.get("status") == "NEEDS-PERSON" and not _is_configuration_park(ctx, state)
+        )
+        if local_person_park:
+            labels = pr.get("labels")
+            if not isinstance(labels, list) or getattr(ctx.pc, "NEEDS_PERSON_LABEL", "chain/needs-person") in _label_names(pr):
+                return False
+        try:
+            _claim_status, snapshot, _resource = _read_candidate_claim(ctx, "pr", n)
+        except Exception as exc:  # noqa: BLE001 -- this early gate must preserve claim-store failures
+            raise RuntimeError(f"cannot read shared pr ownership: {str(exc)[:140]}") from exc
+        person_park = (
+            _person_park(ctx, n, snapshot)
+            if snapshot is not None or local_person_park
+            else None
+        )
+        if person_park is not None:
+            reason, _parked_at = person_park
+            park_state = state if state.get("status") == "NEEDS-PERSON" else {
+                "status": "NEEDS-PERSON", "why": reason,
+            }
+            if not _is_configuration_park(ctx, park_state, reason) and not _park_released(ctx, n, snapshot):
+                return False
+        elif local_person_park:
+            return False
+    elif state.get("status") == "NEEDS-PERSON" and not _is_configuration_park(ctx, state):
         # The list row only filters. The claim and GitHub's timeline decide a release, the same way the claim gate does.
         labels = pr.get("labels")
         if not isinstance(labels, list) or getattr(ctx.pc, "NEEDS_PERSON_LABEL", "chain/needs-person") in _label_names(pr):
             return False
-        status, snapshot, _resource = _read_candidate_claim(ctx, "pr", n)
-        if status != "ready" or not _park_released(ctx, n, snapshot):
+        claim_status, snapshot, _resource = _read_candidate_claim(ctx, "pr", n)
+        if claim_status != "ready" or not _park_released(ctx, n, snapshot):
             return False
     if (
         state.get("status") == "RESTING"
@@ -2011,18 +2121,21 @@ def _eligible_issues(ctx, prs, issue_rows=None):
     excluded = pc.excluded_issues() if policy.get("respect_excluded_issues", True) else {}
     history = pc.build_history()
     rows = _open_issues(ctx) if issue_rows is None else issue_rows
+    status_reader = getattr(pc, "issue_branch_statuses", None)
+    branch_statuses = status_reader(rows) if callable(status_reader) else {}
+    ctx.shared.issue_branch_statuses = branch_statuses
     preliminary = []
     for issue in rows:
         n, names = issue.get("number"), _label_names(issue)
-        if _REPRO_REQUIRED_LABEL in names and not _has_repro(ctx, issue):
-            continue
-        names = _label_names(issue)
         managed = managed_label in names
-        held = names & blocked
+        held = names & blocked - {_REPRO_REQUIRED_LABEL}  # this one is looked at last, below
         if managed and not dependency_blocked_is_general_hold:
             held.discard(dependency_blocked_label)
         qualifies = bool(names & eligible) or managed and dependency_blocked_label in names
         if type(n) is not int or n in linked or n in excluded or held or not qualifies:
+            continue
+        branch_status = branch_statuses.get(n) or {}
+        if branch_status.get("held") or branch_status.get("merged"):
             continue
         if policy.get("exclude_assigned", True) and issue.get("assignees"):
             continue
@@ -2043,7 +2156,7 @@ def _eligible_issues(ctx, prs, issue_rows=None):
 
     candidates = []
     for issue in preliminary:
-        n, names = issue["number"], _label_names(issue)
+        n = issue["number"]
         try:
             open_blockers = _open_native_blocker_count(dependency_counts, n)
         except SharedStepError as exc:
@@ -2052,6 +2165,7 @@ def _eligible_issues(ctx, prs, issue_rows=None):
         if open_blockers:
             pc.log(f"issue #{n} skipped: {open_blockers} open native blocker(s)")
             continue
+        names = _label_names(issue)
         ranks = {"ready_for_agent": "status/ready-for-agent" not in names, "bug": "bug" not in names,
                  "oldest_issue_number": n}
         candidates.append(((_priority(issue, order), *(ranks[key] for key in ties), n), issue))
@@ -2073,8 +2187,6 @@ def _handoff_retry_candidates(ctx, prs, issue_rows):
             continue
         route, snapshot, _resource_id = _read_candidate_claim(ctx, "issue", number)
         if route != "handoff_retry":
-            continue
-        if not _has_repro(ctx, issue):
             continue
         details = _confirmed_handoff_retry(ctx, snapshot, automatic=True)
         if details is None:
@@ -2106,6 +2218,8 @@ def _handoff_retry_candidates(ctx, prs, issue_rows):
         if open_blockers:
             ctx.pc.log(f"issue #{issue['number']} skipped: {open_blockers} open native blocker(s)")
             continue
+        if not _has_repro(ctx, issue):
+            continue
         available.append((key, issue))
     return [item for _, item in sorted(available, key=lambda pair: pair[0])]
 
@@ -2121,11 +2235,14 @@ def _change_repro_mark(ctx, issue, *, add):
     if getattr(ctx.pc, "DRY", False):
         return False
     number = issue["number"]
-    option = "--add-label" if add else "--remove-label"
+    edit = ["issue", "edit", str(number), "-R", ctx.pc.REPO, "--add-label" if add else "--remove-label",
+            _REPRO_REQUIRED_LABEL]
     try:
-        ctx.pc.sh(
-            "gh", "issue", "edit", str(number), "-R", ctx.pc.REPO, option, _REPRO_REQUIRED_LABEL, check=True
-        )
+        gh = ctx.pc.github.run  # not pc.sh: it refuses a write without a claim, and the claim comes after the choice (#894)
+        if gh(edit, check=not add).returncode:  # the repository may not have this label yet
+            gh(["label", "create", _REPRO_REQUIRED_LABEL, "-R", ctx.pc.REPO, "--color", "fbca04",
+                "--description", "The text has no steps to reproduce and names no cause"])
+            gh(edit, check=True)
     except Exception as exc:  # noqa: BLE001 -- a failed mark must not let an incomplete bug start
         action = "add" if add else "remove"
         ctx.pc.log(f"issue #{number} not picked: could not {action} {_REPRO_REQUIRED_LABEL}: {str(exc)[:140]}")
@@ -2147,17 +2264,14 @@ def _change_repro_mark(ctx, issue, *, add):
 def _has_repro(ctx, issue):
     """Whether the automatic selector may build a bug, with a label explaining missing details."""
     names = _label_names(issue)
-    is_bug = "bug" in names
     is_marked = _REPRO_REQUIRED_LABEL in names
-    if not is_bug and not is_marked:
-        return True
+    if "bug" not in names:
+        return not is_marked  # the loop marks only bugs: a person set this one, and it stays
     number = issue["number"]
     body = ctx.pc.gh_client().get(f"repos/{ctx.pc.REPO}/issues/{number}", max_age=0,
                                   project=lambda data: {"body": data.get("body")})["body"]
     if _REPRO.search(body or ""):
         return not is_marked or _change_repro_mark(ctx, issue, add=False)
-    if not is_bug:
-        return _change_repro_mark(ctx, issue, add=False)
     ctx.pc.log(f"issue #{number} not picked: its description has no reproduction steps and names no cause")
     if not is_marked:
         _change_repro_mark(ctx, issue, add=True)
@@ -2179,8 +2293,6 @@ def _first_available(ctx, kind, rows, preferred_numbers=None, prefer_woken=False
                 _passed_over(ctx, row["number"], "saved work", exc)
         if refused and row["number"] not in (preferred_numbers or ()) and not elsewhere:
             continue  # only one that has finished can still go first; each look at a claim costs reads
-        if kind == "issue" and not _has_repro(ctx, row):
-            continue
         state, snapshot, _ = _read_candidate_claim(ctx, kind, row["number"])
         if state == "unresolved":
             raise SharedStepError(f"unknown ownership for {kind} #{row['number']}")
@@ -2215,6 +2327,8 @@ def _first_available(ctx, kind, rows, preferred_numbers=None, prefer_woken=False
             link.kind.value == "pr" and ctx.pc.pr_info(link.number)["state"] == "OPEN"
             for link in snapshot.record.linked_resources
         ):
+            continue
+        if kind == "issue" and not _has_repro(ctx, row):
             continue
         if elsewhere and snapshot and _approved_landing(ctx, snapshot, row["number"]):  # only the shared save knows of it
             ctx.shared.settled_pr_number = row["number"]
@@ -2275,7 +2389,8 @@ def preview_prs(pc):
     for row in prs:
         reason = None
         if not _pr_is_candidate(ctx, row):
-            reason = "excluded by PR eligibility or saved workflow state"
+            stacked = _stacked_reason(ctx, row) if row.get("isCrossRepository") is False else None
+            reason = stacked or "excluded by PR eligibility or saved workflow state"
             number = row.get("number")
             label = getattr(pc, "NEEDS_PERSON_LABEL", "chain/needs-person")
             if (
@@ -2416,6 +2531,30 @@ def _issue_branch(issue):
     title = str(issue.get("title") or "fix")
     slug = re.sub(r"[^a-z0-9]+", "-", title.lower()).strip("-")[:40].strip("-") or "fix"
     return f"fix/issue-{issue['number']}-{slug}"
+
+
+def _issue_branch_for_build(ctx, issue):
+    number = issue["number"]
+    branch_statuses = getattr(ctx.shared, "issue_branch_statuses", None)
+    if not isinstance(branch_statuses, dict) or number not in branch_statuses:
+        branch_statuses = dict(branch_statuses) if isinstance(branch_statuses, dict) else {}
+        status_reader = getattr(ctx.pc, "issue_branch_statuses", None)
+        if callable(status_reader):
+            branch_statuses.update(status_reader([issue]))
+        ctx.shared.issue_branch_statuses = branch_statuses
+    status = branch_statuses.get(number)
+    if status and (status.get("held") or status.get("merged")):
+        return None, status
+
+    snapshot = getattr(ctx.shared, "issue_snapshot", None)
+    bound_ref = _record_value(snapshot, "owned_branch_ref") if snapshot is not None else None
+    if isinstance(bound_ref, str) and bound_ref.startswith("refs/heads/"):
+        return bound_ref.removeprefix("refs/heads/"), status
+
+    branch = _issue_branch(issue)
+    if status and status.get("branches"):
+        branch = f"{branch}-retry-{uuid.uuid4().hex[:8]}"
+    return branch, status
 
 
 def _provider_timestamp(value):
@@ -2869,11 +3008,37 @@ def _wake_satisfied(ctx, selected, snapshot):
                 current_updated_at = _provider_timestamp(
                     ctx.pc.pr_updated(selected["number"])
                 )
-            return True, (
+            if (
                 parked_updated_at is not None
                 and current_updated_at is not None
                 and current_updated_at > parked_updated_at
-            )
+            ):
+                return True, True
+            if parked_updated_at is None:
+                return True, False
+
+            checks_info = ctx.pc.pr_checks(selected["number"])
+            if ctx.pc.branch_head(checks_info) != saved_head:
+                return True, False
+            rollup = checks_info.get("statusCheckRollup") or []
+            results = ctx.pc.kit.check_results(rollup)
+            if any(
+                results.get(name) not in ctx.pc.kit.PASSING_RESULTS
+                for name in ctx.pc.CHECKS
+            ):
+                return True, False
+            for check in rollup:
+                if not isinstance(check, dict):
+                    continue
+                if check.get("status") == "COMPLETED":
+                    finished_at = _provider_timestamp(check.get("completedAt"))
+                elif check.get("state") not in (None, "PENDING"):
+                    finished_at = _provider_timestamp(check.get("createdAt"))
+                else:
+                    continue
+                if finished_at is not None and finished_at > parked_updated_at:
+                    return True, True
+            return True, False
         except Exception as exc:  # noqa: BLE001 -- all provider metadata is needed to confirm this wake
             return True, _passed_over(ctx, selected["number"], "state on GitHub", exc)
     if status == "BATCH-READY":
@@ -3145,7 +3310,6 @@ def shared_pick_issue(ctx, args):
             ctx.why = f"issue #{number} has blocked label(s): {', '.join(sorted(blocked_names))}"
             return "error"
         ctx.shared.issue = issue
-        selected["branch"] = _issue_branch(issue)
         route = _route_candidate(ctx, "issue", number)
         if route == "handoff_retry":
             details = _confirmed_handoff_retry(
@@ -3161,16 +3325,34 @@ def shared_pick_issue(ctx, args):
             )
             ctx.shared.handoff_retry = True
             return "picked"
+        branch, branch_status = _issue_branch_for_build(ctx, issue)
+        if branch is None:
+            ctx.why = branch_status.get("reason") or f"issue branch for issue #{number} is held or merged"
+            return "unresolved"
+        ctx.shared.selected["branch"] = branch
         return _explicit_issue_pick_outcome(ctx, number, route)
     issue = selected.get("issue")
+    route = None
     if issue is None:
         prs = [row for row in _open_prs(ctx) if _pr_is_candidate(ctx, row)]
-        issue = next((row for row in _eligible_issues(ctx, prs) if _has_repro(ctx, row)), None)
+        previous_selected = ctx.shared.selected
+        for candidate in _eligible_issues(ctx, prs):
+            candidate_route = _route_candidate(ctx, "issue", candidate["number"])
+            if candidate_route in ("unresolved", "unrestorable"):
+                issue, route = candidate, candidate_route
+                break
+            if candidate_route not in ("ready", "stale", "handoff_retry"):
+                continue
+            if _has_repro(ctx, candidate):
+                issue, route = candidate, candidate_route
+                break
         if issue is None:
+            ctx.shared.selected = previous_selected
             return "pr_fallback" if prs else "none_free"
+        selected = ctx.shared.selected or selected
     number = issue.get("number")
     selected["branch"] = _issue_branch(issue)
-    route = _route_candidate(ctx, "issue", number)
+    route = route or _route_candidate(ctx, "issue", number)
     ctx.shared.issue = issue
     if route == "handoff_retry":
         details = _confirmed_handoff_retry(
@@ -3186,6 +3368,11 @@ def shared_pick_issue(ctx, args):
         )
         ctx.shared.handoff_retry = True
         return "picked"
+    branch, branch_status = _issue_branch_for_build(ctx, issue)
+    if branch is None:
+        ctx.why = branch_status.get("reason") or f"issue branch for issue #{number} is held or merged"
+        return "unresolved"
+    ctx.shared.selected["branch"] = branch
     if route == "stale":
         return "picked"
     if route == "ready":
@@ -3268,7 +3455,11 @@ def _acquire(ctx, kind, number):
         if info.get("state") != "OPEN" or not ctx.pc.is_our_author((info.get("author") or {}).get("login")):
             ctx.why = f"PR #{number} must be open and owned by a configured author"
             return "error"
-        if not _targets_configured_base(ctx, info):
+        stacked = None if info.get("isCrossRepository") is not False else _stacked_reason(ctx, info)
+        if stacked:
+            ctx.why = f"PR #{number} is {stacked}"
+            return "error"
+        if info.get("isCrossRepository") is not False:
             ctx.why = f"PR #{number} must have a same-repository head and target {ctx.pc.CFG.branch}"
             return "error"
         if not info.get("headRefName") or (branch and branch != info["headRefName"]):
@@ -3648,6 +3839,8 @@ def shared_reconcile(ctx, args):
             if info.get("state") != "OPEN":
                 ctx.why = f"PR is {info.get('state')}"
                 return "closed_or_merged"
+            if _retarget_stacked(ctx, owner.number, info):
+                info = ctx.pc.pr_info(owner.number, fresh=True)
             if not _targets_configured_base(ctx, info):
                 ctx.why = f"PR #{owner.number} must have a same-repository head and target {ctx.pc.CFG.branch}"
                 return "unknown"
@@ -3698,20 +3891,39 @@ def shared_reconcile(ctx, args):
             for name in re.findall(r"[0-9a-f]+\s+refs/heads/([^\s]+)", head)
             if not _reserved_branch(name)
         ]
+        status_reader = getattr(ctx.pc, "issue_branch_statuses", None)
+        status = status_reader([issue]).get(owner.number) if callable(status_reader) else None
+        if status and status.get("merged"):
+            ctx.why = status.get("reason") or (
+                f"issue #{owner.number} has a merged issue branch; leaving it out of the build queue"
+            )
+            return "unknown"
         bound_ref = getattr(owner.snapshot.record, "owned_branch_ref", None)
         bound_branch = bound_ref.removeprefix("refs/heads/") if bound_ref else None
         branch = bound_branch if bound_branch in branches else next(
             (
-                name
-                for name in branches
-                if re.search(rf"(?:^|/)issue-{owner.number}(?:-|$)", name)
+                row["branch"]
+                for row in issue_branches.remote_issue_branches(head, {owner.number: "OPEN"})
+                if row["branch"] in branches
             ),
             None,
         )
         if branch:
             if branch != bound_branch:
-                ctx.why = f"issue branch {branch} is not bound to the current claim"
-                return "unknown"
+                if status and status.get("held"):
+                    ctx.why = status.get("reason") or f"issue #{owner.number} still has a held issue branch"
+                    return "unknown"
+                branch_status = next(
+                    (row for row in (status or {}).get("branches", []) if row.get("branch") == branch), None
+                )
+                if branch_status is None:
+                    ctx.why = f"issue branch {branch} is not bound to the current claim"
+                    return "unknown"
+                if branch_status.get("held") or branch_status.get("merged"):
+                    ctx.why = branch_status.get("reason") or f"issue branch {branch} is still held"
+                    return "unknown"
+                ctx.shared.issue = issue
+                return "issue_without_pr"
             ctx.shared.existing_branch = branch
             reconciler = getattr(ctx.pc, "reconcile_issue_branch", None)
             if not callable(reconciler):
@@ -4234,7 +4446,28 @@ def _needs_a_person(ctx, info):
     return ctx.pc.classify_dependency_pr(info).needs_human or (screens and not ctx.a.vision_ok and not ctx.a.no_human)
 
 
+def _read_change_kind(ctx):
+    """Set what pr_open sets for the picture review and the question to a person, on a route that skips pr_open (#1255).
+    False when it cannot be read: without it the run would land and ask nobody."""
+    try:
+        info = ctx.info or ctx.pc.pr_info(ctx.pr)
+        screens = any(ctx.pc.UI_RE.search(row["path"]) for row in info["files"])
+        dep = ctx.pc.classify_dependency_pr(info)
+    except Exception as exc:  # noqa: BLE001 -- unreadable files or dependency: nothing lands on a guess
+        ctx.why = f"cannot read the changed files or the kind of update of #{ctx.pr}: {type(exc).__name__} {str(exc)[:160]}"
+        return False
+    ctx.info, ctx.ui, ctx.dep, ctx.need_ui = info, screens, dep, screens and not ctx.a.vision_ok
+    return True
+
+
 def shared_resume_dispatch(ctx, args):
+    route = _resume_route(ctx)
+    if route == "resume_seed_check" and not _read_change_kind(ctx):
+        return "unknown"
+    return route
+
+
+def _resume_route(ctx):
     if (
         not ctx.shared.verified
         or ctx.shared.owner is None
@@ -4261,7 +4494,7 @@ def shared_resume_dispatch(ctx, args):
     ):
         state = restored_saved
     counts = restored.get("counts")
-    if state.get("status") in restart_statuses:
+    if state.get("status") in (*restart_statuses, "NEEDS-PERSON"):
         ctx.counts.clear()
     elif isinstance(counts, dict):
         for name, value in counts.items():
@@ -4331,18 +4564,12 @@ def shared_resume_dispatch(ctx, args):
             ctx.head = saved_head
             ctx.st0 = dict(state)
             ctx.rested = state.get("rest_total") or 0
-            ui_re = getattr(ctx.pc, "UI_RE", None)
-            ctx.ui = bool(ui_re and any(
-                ui_re.search(file["path"])
-                for file in (info.get("files") or [])
-                if isinstance(file, dict) and isinstance(file.get("path"), str)
-            ))
-            classify = getattr(ctx.pc, "classify_dependency_pr", None)
-            ctx.dep = classify(info) if callable(classify) else None
-            ctx.need_ui = ctx.ui and not getattr(getattr(ctx, "a", None), "vision_ok", False)
+            if not _read_change_kind(ctx):
+                return "unknown"
             path_fields = {"vp", "fixed_in", "summary_vp", "ui_vp", "uvp", "gp"}
+            # not "ui": it was read just above, and a save from before #1255 can say "no screens" wrongly
             allowed_fields = {
-                "verdict", "src", "extra", "class_note", "last_fix", "carried", "covered", "need_ui", "ui",
+                "verdict", "src", "extra", "class_note", "last_fix", "carried", "covered",
                 "approved", "from_gate",
                 "audited", "uv", "uhead", "ui_tag", "prev_key", "red_bad", "carry_old", "reviewer", "shot_head",
                 "how", *path_fields,
@@ -4415,6 +4642,8 @@ def shared_resume_dispatch(ctx, args):
                 return "unknown"
             ctx.seed = Path(ctx.pc.prepare_shared_human_seed(ctx.pr, state, payload))
             return "resume_seed_check"
+        if kind in (None, "none"):
+            return "no_signal"
         return "unknown"
     if status == "WAITING-CI":
         current = ctx.pc.branch_head(ctx.info or ctx.pc.pr_info(ctx.pr))
@@ -4561,9 +4790,47 @@ def finish(ctx, status, end):
     place_transition_confirmed = False
     place_transition_event = None
     place_transition_reason = None
-    why = ctx.why or end.get("means") or status
+    why = ctx.why
+    if not why and owner.kind == "pr":
+        state_path = getattr(ctx.pc, "state_path", None)
+        if callable(state_path):
+            try:
+                saved_state = json.loads(
+                    state_path(owner.number).read_text(encoding="utf-8")
+                )
+            except (OSError, TypeError, ValueError):
+                saved_state = {}
+            if (
+                isinstance(saved_state, dict)
+                and saved_state.get("status") == status
+                and isinstance(saved_state.get("why"), str)
+            ):
+                why = saved_state["why"]
+    why = why or end.get("means") or status
     try:
         if not owner.authority.verify(owner.resource, owner.generation, owner.run_id):
+            latest = owner.authority.read(owner.resource)
+            if (
+                status == "NEEDS-PERSON"
+                and latest is not None
+                and latest.record.generation == owner.generation
+                and latest.record.run_id == owner.run_id
+                and _claim_lifecycle(latest) == "waiting"
+                and latest.record.wake_condition == "status:NEEDS-PERSON"
+            ):
+                try:
+                    ctx.pc.ledger(
+                        pr=owner.number,
+                        stage="shared-end",
+                        status=status,
+                        generation=owner.generation,
+                        why=why,
+                    )
+                except Exception:  # noqa: BLE001, S110 -- the generation-bearing local end remains available
+                    pass
+                _deactivate(ctx)
+                _note_place(ctx, owner, place_log.PARKED_FREE, place_log.ended(status, why))
+                return status
             ctx.pc.log(
                 f"#{owner.number} shared owner changed before finalization; leaving remote state untouched"
             )
@@ -4607,7 +4874,7 @@ def finish(ctx, status, end):
             owner,
             f"complete:{owner.generation}:{status}",
             stage=progress_stage,
-            message=f"shared run ended with {status}: {why[:200]}",
+            message=f"shared run ended with {status}: {why}",
         )
         if retryable:
             needs_label = getattr(ctx.pc, "NEEDS_PERSON_LABEL", "chain/needs-person")
@@ -4722,6 +4989,8 @@ def finish(ctx, status, end):
             )
         elif parked:
             park_options = {}
+            if status == "NEEDS-PERSON":
+                park_options["wake_updated_at_utc_ms"] = int(time.time() * 1000)
             if owner.kind == "pr" and status == "LAND-STOPPED":
                 wake_updated_at_utc_ms = None
                 # The final checkpoint projection can post a GitHub comment.

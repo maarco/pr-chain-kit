@@ -107,7 +107,9 @@ def run(publisher, repo, pr, head, actor, args, env, *, base):
         refusal = denial or merge_refusal
         if refusal:
             return {"returncode": result.returncode, "stdout": "", "stderr": refusal.group(0)}
-        raise PendingEffect("GitHub landing request is unconfirmed")
+        status = re.search(r"\bHTTP \d{3}\b", text)
+        raise PendingEffect(f"GitHub landing request is unconfirmed (exit {result.returncode}, "
+                            f"{status.group(0) if status else 'no HTTP status'})")
     result = publisher.perform(op, "github-land", details, send, lambda d: observe(d, env=env))
     proc = subprocess.CompletedProcess(args, result["returncode"], result["stdout"], result["stderr"])
     if proc.returncode:

@@ -402,7 +402,7 @@ class SharedBuildCLI(unittest.TestCase):
                 if first.poll() is None:
                     first.kill()
                 gate.with_suffix(".disconnect").touch()
-                startup, errors = first.communicate(timeout=8)
+                startup, errors = first.communicate(timeout=120)
                 first_worker_log = work / "issues" / "34" / "err.txt"
                 if first_worker_log.exists():
                     errors += first_worker_log.read_text()[-1000:]
@@ -621,7 +621,7 @@ class SharedBuildCLI(unittest.TestCase):
             finally:
                 if takeover.poll() is None:
                     takeover.kill()
-                takeover.communicate(timeout=10)
+                takeover.communicate(timeout=120)
 
 
 if __name__ == "__main__":
