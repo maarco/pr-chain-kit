@@ -1627,7 +1627,10 @@ def _person_park(ctx, number, snapshot):
     since. With no claim at all, only a run from before shared claims counts ("end", not "shared-end")."""
     lifecycle = "released" if snapshot is None else _claim_lifecycle(snapshot)
     if lifecycle == "released":
-        end = ctx.pc.last_end(number)
+        read_end = getattr(ctx.pc, "last_end", None)
+        if not callable(read_end):
+            return None
+        end = read_end(number)
         if snapshot is None:
             ours = end.get("stage") == "end"
         else:
@@ -1642,8 +1645,21 @@ def _person_park(ctx, number, snapshot):
         return None
     wake_ms = _record_value(snapshot, "wake_updated_at_utc_ms")
     condition = (_record_value(snapshot, "wake_condition") or "").removeprefix("status:")
-    if condition != "NEEDS-PERSON" or type(wake_ms) is not int:
+    if condition != "NEEDS-PERSON":
         return None
+    if type(wake_ms) is not int:
+        # Older shared parks omitted the wake time; their claim commit is the shared park boundary.
+        try:
+            oid = getattr(snapshot, "oid", None)
+            commit_time = getattr(getattr(_authority(ctx), "store", None), "commit_time_utc_ms", None)
+            if not isinstance(oid, str) or not callable(commit_time):
+                return str(_record_value(snapshot, "park_reason") or ""), float("inf")
+            wake_ms = commit_time(oid)
+        except Exception:  # noqa: BLE001 -- without a park time a label removal cannot safely release the claim
+            return str(_record_value(snapshot, "park_reason") or ""), float("inf")
+        if type(wake_ms) is not int or wake_ms < 1:
+            return str(_record_value(snapshot, "park_reason") or ""), float("inf")
+        # Keep the commit timestamp as the boundary; compare label events at their available precision.
     return str(_record_value(snapshot, "park_reason") or ""), wake_ms / 1000
 
 
@@ -1828,13 +1844,40 @@ def _pr_is_candidate(ctx, pr):
         or status == "MERGED"
     ):
         return False
-    if state.get("status") == "NEEDS-PERSON" and not _is_configuration_park(ctx, state):
+    shared = getattr(ctx, "shared", None)
+    if shared is not None and getattr(shared, "enabled", False):
+        local_person_park = (
+            state.get("status") == "NEEDS-PERSON" and not _is_configuration_park(ctx, state)
+        )
+        if local_person_park:
+            labels = pr.get("labels")
+            if not isinstance(labels, list) or getattr(ctx.pc, "NEEDS_PERSON_LABEL", "chain/needs-person") in _label_names(pr):
+                return False
+        try:
+            _claim_status, snapshot, _resource = _read_candidate_claim(ctx, "pr", n)
+        except Exception as exc:  # noqa: BLE001 -- this early gate must preserve claim-store failures
+            raise RuntimeError(f"cannot read shared pr ownership: {str(exc)[:140]}") from exc
+        person_park = (
+            _person_park(ctx, n, snapshot)
+            if snapshot is not None or local_person_park
+            else None
+        )
+        if person_park is not None:
+            reason, _parked_at = person_park
+            park_state = state if state.get("status") == "NEEDS-PERSON" else {
+                "status": "NEEDS-PERSON", "why": reason,
+            }
+            if not _is_configuration_park(ctx, park_state, reason) and not _park_released(ctx, n, snapshot):
+                return False
+        elif local_person_park:
+            return False
+    elif state.get("status") == "NEEDS-PERSON" and not _is_configuration_park(ctx, state):
         # The list row only filters. The claim and GitHub's timeline decide a release, the same way the claim gate does.
         labels = pr.get("labels")
         if not isinstance(labels, list) or getattr(ctx.pc, "NEEDS_PERSON_LABEL", "chain/needs-person") in _label_names(pr):
             return False
-        status, snapshot, _resource = _read_candidate_claim(ctx, "pr", n)
-        if status != "ready" or not _park_released(ctx, n, snapshot):
+        claim_status, snapshot, _resource = _read_candidate_claim(ctx, "pr", n)
+        if claim_status != "ready" or not _park_released(ctx, n, snapshot):
             return False
     if (
         state.get("status") == "RESTING"
@@ -4403,7 +4446,28 @@ def _needs_a_person(ctx, info):
     return ctx.pc.classify_dependency_pr(info).needs_human or (screens and not ctx.a.vision_ok and not ctx.a.no_human)
 
 
+def _read_change_kind(ctx):
+    """Set what pr_open sets for the picture review and the question to a person, on a route that skips pr_open (#1255).
+    False when it cannot be read: without it the run would land and ask nobody."""
+    try:
+        info = ctx.info or ctx.pc.pr_info(ctx.pr)
+        screens = any(ctx.pc.UI_RE.search(row["path"]) for row in info["files"])
+        dep = ctx.pc.classify_dependency_pr(info)
+    except Exception as exc:  # noqa: BLE001 -- unreadable files or dependency: nothing lands on a guess
+        ctx.why = f"cannot read the changed files or the kind of update of #{ctx.pr}: {type(exc).__name__} {str(exc)[:160]}"
+        return False
+    ctx.info, ctx.ui, ctx.dep, ctx.need_ui = info, screens, dep, screens and not ctx.a.vision_ok
+    return True
+
+
 def shared_resume_dispatch(ctx, args):
+    route = _resume_route(ctx)
+    if route == "resume_seed_check" and not _read_change_kind(ctx):
+        return "unknown"
+    return route
+
+
+def _resume_route(ctx):
     if (
         not ctx.shared.verified
         or ctx.shared.owner is None
@@ -4500,18 +4564,12 @@ def shared_resume_dispatch(ctx, args):
             ctx.head = saved_head
             ctx.st0 = dict(state)
             ctx.rested = state.get("rest_total") or 0
-            ui_re = getattr(ctx.pc, "UI_RE", None)
-            ctx.ui = bool(ui_re and any(
-                ui_re.search(file["path"])
-                for file in (info.get("files") or [])
-                if isinstance(file, dict) and isinstance(file.get("path"), str)
-            ))
-            classify = getattr(ctx.pc, "classify_dependency_pr", None)
-            ctx.dep = classify(info) if callable(classify) else None
-            ctx.need_ui = ctx.ui and not getattr(getattr(ctx, "a", None), "vision_ok", False)
+            if not _read_change_kind(ctx):
+                return "unknown"
             path_fields = {"vp", "fixed_in", "summary_vp", "ui_vp", "uvp", "gp"}
+            # not "ui": it was read just above, and a save from before #1255 can say "no screens" wrongly
             allowed_fields = {
-                "verdict", "src", "extra", "class_note", "last_fix", "carried", "covered", "need_ui", "ui",
+                "verdict", "src", "extra", "class_note", "last_fix", "carried", "covered",
                 "approved", "from_gate",
                 "audited", "uv", "uhead", "ui_tag", "prev_key", "red_bad", "carry_old", "reviewer", "shot_head",
                 "how", *path_fields,
@@ -4584,6 +4642,8 @@ def shared_resume_dispatch(ctx, args):
                 return "unknown"
             ctx.seed = Path(ctx.pc.prepare_shared_human_seed(ctx.pr, state, payload))
             return "resume_seed_check"
+        if kind in (None, "none"):
+            return "no_signal"
         return "unknown"
     if status == "WAITING-CI":
         current = ctx.pc.branch_head(ctx.info or ctx.pc.pr_info(ctx.pr))
@@ -4749,6 +4809,28 @@ def finish(ctx, status, end):
     why = why or end.get("means") or status
     try:
         if not owner.authority.verify(owner.resource, owner.generation, owner.run_id):
+            latest = owner.authority.read(owner.resource)
+            if (
+                status == "NEEDS-PERSON"
+                and latest is not None
+                and latest.record.generation == owner.generation
+                and latest.record.run_id == owner.run_id
+                and _claim_lifecycle(latest) == "waiting"
+                and latest.record.wake_condition == "status:NEEDS-PERSON"
+            ):
+                try:
+                    ctx.pc.ledger(
+                        pr=owner.number,
+                        stage="shared-end",
+                        status=status,
+                        generation=owner.generation,
+                        why=why,
+                    )
+                except Exception:  # noqa: BLE001, S110 -- the generation-bearing local end remains available
+                    pass
+                _deactivate(ctx)
+                _note_place(ctx, owner, place_log.PARKED_FREE, place_log.ended(status, why))
+                return status
             ctx.pc.log(
                 f"#{owner.number} shared owner changed before finalization; leaving remote state untouched"
             )
@@ -4907,6 +4989,8 @@ def finish(ctx, status, end):
             )
         elif parked:
             park_options = {}
+            if status == "NEEDS-PERSON":
+                park_options["wake_updated_at_utc_ms"] = int(time.time() * 1000)
             if owner.kind == "pr" and status == "LAND-STOPPED":
                 wake_updated_at_utc_ms = None
                 # The final checkpoint projection can post a GitHub comment.

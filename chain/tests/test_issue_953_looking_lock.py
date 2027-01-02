@@ -160,7 +160,8 @@ class LookingLock(unittest.TestCase):
         passes = []
         started = self.lap(3, passes, work_at=1)
         self.assertEqual([command for _, command in started].count("resume"), 2, started)
-        self.assertGreaterEqual(min(at for at, command in started[1:] if command == "resume"), 180, started)
+        resume_starts = [at for at, command in started if command == "resume"]
+        self.assertGreaterEqual(resume_starts[1], 180, started)
         with patch.object(loop, "WORK", self.work), patch.object(loop, "chains_out", lambda: 0):
             running = {"resume": [passes[0], None, 0], "resume2": [passes[1], None, 0], "auto1": [None, None, 0], "batch-step": [None, None, 0]}
             self.assertEqual(loop.threads_out(running), (2, 1), "one works, one looks, one is new work")

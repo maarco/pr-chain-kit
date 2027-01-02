@@ -385,6 +385,7 @@ def _validate_files(release: Path, expected: str) -> None:
                 release / "chain" / "board_actions.py", release / "chain" / "board" / "cache.js",
                 release / "chain" / "board" / "actions.js", release / "chain" / "board" / "runs.js",
                 release / "chain" / "board" / "repo.js",
+                release / "chain" / "doctor_report.py",
                 *(release / "chain" / name for name in CONTROL_MODULES))
     missing = [str(p.relative_to(release)) for p in required if not p.is_file()]
     if missing:

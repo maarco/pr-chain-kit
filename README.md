@@ -251,6 +251,7 @@ docs/                OPERATOR.md (running it), RUNNERS.md (stage runners), desig
 changes/             issue-specific added, changed, or fixed fragments folded into the generated changelog
 examples/            kit_ui_stack.py, the template's example [ui] stack script
 tests/               browser proof scripts (.mjs) for board behavior
+proofs/              issue-specific screenshots and visual verification artifacts
 .github/             the tests of every pull request, the nightly release and the release workflow
 ```
 
