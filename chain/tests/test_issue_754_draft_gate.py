@@ -53,7 +53,7 @@ def land_with_required_draft_dod(
     fresh_dod_offset=None, stale_dod_offset=None, pre_ready_failure_then_pass=False,
     pre_ready_failure_persists=False, ready_offset=-5,
     prior_ready_event=False, ready_event_delayed=False, pre_ready_dod_equal_ready_timestamp=False,
-    pass_dod_offset=None,
+    pass_dod_offset=None, no_required_dod=False, no_dod_run=False,
 ):
     tmp_path = Path(tempfile.mkdtemp(prefix="land-", dir=tmp_path))
     root = Path(__file__).resolve().parents[2]
@@ -88,7 +88,8 @@ def land_with_required_draft_dod(
         "else printf '%s\\n' '" + json.dumps(before) + "'; fi; exit 0 ;;\n"
         "esac\n"
         "if [ \"$1\" = api ]; then case \"$2\" in\n"
-        "  *check-runs*) calls=0; if [ -f \"$PROBE_DOD_CALLS\" ]; then calls=$(cat \"$PROBE_DOD_CALLS\"); fi; "
+        "  *check-runs*) if [ \"$PROBE_NO_DOD_RUN\" = 1 ]; then printf '{\"check_runs\":[]}\\n'; exit 0; fi; "
+        "calls=0; if [ -f \"$PROBE_DOD_CALLS\" ]; then calls=$(cat \"$PROBE_DOD_CALLS\"); fi; "
         "calls=$((calls + 1)); printf '%s' \"$calls\" > \"$PROBE_DOD_CALLS\"; "
         "if [ -f \"$PROBE_READY\" ] && [ \"$PROBE_PRE_READY_FAILURE_PERSISTS\" = 1 ]; then "
         "printf '{\"check_runs\":[{\"id\":2,\"started_at\":\"%s\",\"completed_at\":\"%s\",\"conclusion\":\"failure\",\"output\":{\"summary\":\"between snapshot and ready\"}},{\"id\":1,\"started_at\":\"%s\",\"completed_at\":\"%s\",\"conclusion\":\"failure\",\"output\":{\"summary\":\"stale failure\"}}]}\\n' \"$PROBE_PRE_READY_DOD_AT\" \"$PROBE_PRE_READY_DOD_AT\" \"$PROBE_STALE_DOD_COMPLETED_AT\" \"$PROBE_STALE_DOD_COMPLETED_AT\"; "
@@ -110,7 +111,8 @@ def land_with_required_draft_dod(
         "if [ \"$PROBE_READY_EVENT_DELAYED\" = 1 ] && [ \"$calls\" -eq 2 ]; then printf '1 %s\\n' \"$PROBE_PRIOR_READY_EVENT_AT\"; "
         "else printf '2 %s\\n' \"$PROBE_READY_EVENT_AT\"; fi; "
         "elif [ \"$PROBE_PRIOR_READY_EVENT\" = 1 ]; then printf '1 %s\\n' \"$PROBE_PRIOR_READY_EVENT_AT\"; fi ;;\n"
-        "  repos/example/repo/rules/branches/main) printf '%s\\n' '[{\"type\":\"required_status_checks\",\"parameters\":{\"required_status_checks\":[{\"context\":\"dod/ready-for-review\"}]}}]' ;;\n"
+        "  repos/example/repo/rules/branches/main) if [ \"$PROBE_NO_REQUIRED_DOD\" = 1 ]; then printf '%s\\n' '[]'; "
+        "else printf '%s\\n' '[{\"type\":\"required_status_checks\",\"parameters\":{\"required_status_checks\":[{\"context\":\"dod/ready-for-review\"}]}}]'; fi ;;\n"
         "  repos/example/repo/branches/main/protection/required_status_checks) printf '%s\\n' '{\"contexts\":[],\"checks\":[]}' ;;\n"
         "  *) printf '{}\\n' ;; esac; exit 0; fi\n"
         "exit 0\n"
@@ -137,6 +139,8 @@ def land_with_required_draft_dod(
         "PROBE_STALE_DOD_COMPLETED_AT": stale_dod_at,
         "PROBE_PRE_READY_DOD_AT": pre_ready_dod_at,
         "PROBE_POST_READY_DOD_AT": post_ready_dod_at,
+        "PROBE_NO_REQUIRED_DOD": "1" if no_required_dod else "0",
+        "PROBE_NO_DOD_RUN": "1" if no_dod_run else "0",
         "PROBE_PRIOR_READY_EVENT_AT": prior_ready_event_at,
         "PROBE_READY_EVENT_AT": ready_event_at,
         "PROBE_CLOCK_START": str(clock_start),
@@ -199,6 +203,18 @@ def test_approve_only_waits_when_the_only_dod_result_is_pre_ready(tmp_path):
     assert result.returncode != 0, result.stdout + result.stderr
     assert ready.exists()
     assert "dod/ready-for-review still red and not re-run since ready" in result.stdout + result.stderr
+
+
+def test_approve_only_with_no_required_dod_run_does_not_wait(tmp_path):
+    head = "a" * 40
+    after = {"state": "OPEN", "isDraft": False, "author": {"login": "owner"}, "headRefOid": head,
+             "baseRefOid": "b" * 40, "baseRefName": "main", "mergeStateStatus": "CLEAN", "reviewDecision": "",
+             "statusCheckRollup": [], "mergedBy": None, "mergeCommit": None}
+    result, ready = land_with_required_draft_dod(
+        tmp_path, after, approve_only=True, no_required_dod=True, no_dod_run=True,
+    )
+    assert ready.exists()
+    assert result.returncode == 0, result.stdout + result.stderr
 
 
 def test_approve_only_stops_on_a_fresh_failed_dod_result_after_ready(tmp_path):
@@ -386,6 +402,8 @@ if __name__ == "__main__":  # the kit runs each test file as a script; the disco
         test_land_marks_a_draft_ready_before_requiring_its_dod_check(Path(d))
     with tempfile.TemporaryDirectory() as d:
         test_approve_only_waits_when_the_only_dod_result_is_pre_ready(Path(d))
+    with tempfile.TemporaryDirectory() as d:
+        test_approve_only_with_no_required_dod_run_does_not_wait(Path(d))
     with tempfile.TemporaryDirectory() as d:
         test_approve_only_stops_on_a_fresh_failed_dod_result_after_ready(Path(d))
     with tempfile.TemporaryDirectory() as d:
