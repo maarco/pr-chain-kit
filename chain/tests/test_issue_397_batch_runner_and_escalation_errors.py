@@ -67,7 +67,9 @@ batch = {"pr": 900, "commit": "a" * 40, "base": "e" * 40, "branch": "merge-flow/
          "opened": "2026-12-14T00:00:00Z", "heads": {"1": "c" * 40, "2": "d" * 40}, "queue": [], "held": []}
 batch_calls = []
 ledger_rows = []
+state_updates = []
 pc.ledger = lambda **row: ledger_rows.append(row)
+pc.set_state = lambda pr, **fields: state_updates.append((pr, fields))
 rows = []
 base = "e" * 40
 view = {"state": "OPEN", "isDraft": False, "headRefOid": batch["commit"], "baseRefName": pc.CFG.branch,
@@ -101,7 +103,39 @@ assert any(call[:3] == ("gh", "run", "rerun") and "--failed" in call for call in
 assert saved["runner_retry"]["run_id"] == RUN_ID and saved["runner_retry"]["run_attempt"] == 1
 assert saved["runner_retry"]["status"] == "requested"
 assert json.loads(pc.BATCH.read_text())["runner_retry"]["run_id"] == RUN_ID
+assert {(pr, fields["ci_reruns"].get(batch["heads"][str(pr)])) for pr, fields in state_updates} == {(1, 1), (2, 1)}
 assert rows == []
+
+batch_backup = pc.BATCH.read_bytes()
+sh_backup, batch_close_backup = pc.sh, pc.batch_close
+state_backups = {}
+for pr in (1, 2):
+    state_file = pc.state_path(pr)
+    state_backups[state_file] = state_file.read_bytes() if state_file.exists() else None
+
+try:
+    for pr, fields in state_updates:
+        state_file = pc.state_path(pr)
+        state = json.loads(state_file.read_text()) if state_file.exists() else {}
+        state.update(fields)
+        state_file.parent.mkdir(parents=True, exist_ok=True)
+        state_file.write_text(json.dumps(state))
+
+    pc.gh_json = lambda *_args: {"status": "completed", "conclusion": "failure", "run_attempt": 1}
+    retry_count = len(batch_calls)
+    pc.sh = lambda *args, **_kwargs: (batch_calls.append(args), ok_proc())[1]
+    pc.batch_close = lambda *_args: False
+    ordinary_red = pc.batch_red(saved, ["ci/tests"], ROLLUP, {1: "c" * 40, 2: "d" * 40}, rows)
+    assert ordinary_red["red"]["queue"] == [[1], [2]]
+    assert len(batch_calls) == retry_count, "the ordinary red path must honor the runnerless retry budget"
+finally:
+    pc.BATCH.write_bytes(batch_backup)
+    pc.sh, pc.batch_close = sh_backup, batch_close_backup
+    for state_file, contents in state_backups.items():
+        if contents is None:
+            state_file.unlink(missing_ok=True)
+        else:
+            state_file.write_bytes(contents)
 
 diagnosis = diagnosis_for(jobs())
 assert diagnosis["run_id"] == RUN_ID and diagnosis["run_attempt"] == 1
