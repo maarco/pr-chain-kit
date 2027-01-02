@@ -45,18 +45,26 @@ def open_pr_places_taken(authority, repository, *, max_open_prs, open_prs):
     """
     if max_open_prs in (-1, inf):
         return None
-    taken = len(open_prs)
-    before = authority.store.read_ref(REF)
-    if before:
-        for entry in authority.store.read_json(before, FILE)["slots"]:
-            resource = ResourceIdentity.from_dict(entry["resource"])
-            if resource.repository != repository or resource.kind != ResourceKind.ISSUE:
-                continue
-            existing = authority.read(resource)
-            if (existing is not None and existing.record.generation == entry["generation"]
-                    and _holding(authority, existing.record, resource.number, open_prs)):
-                taken += 1
-    return taken if taken >= max_open_prs else None
+    for _ in range(12):
+        taken = len(open_prs)
+        silent = []
+        before = authority.store.read_ref(REF)
+        if before:
+            for entry in authority.store.read_json(before, FILE)["slots"]:
+                resource = ResourceIdentity.from_dict(entry["resource"])
+                if resource.repository != repository or resource.kind != ResourceKind.ISSUE:
+                    continue
+                existing = authority.read(resource)
+                if existing is None or existing.record.generation != entry["generation"]:
+                    continue
+                if _holding(authority, existing.record, resource.number, open_prs):
+                    taken += 1
+                elif _silent(authority, existing.record):
+                    silent.append((resource, existing.oid))
+        if any((latest := authority.read(resource)) is None or latest.oid != oid for resource, oid in silent):
+            continue
+        return taken if taken >= max_open_prs else None
+    raise ClaimConflict("repository capacity changed repeatedly while counting open pull requests")
 
 
 def release_held_ci_wait(authority, snapshot):
@@ -139,6 +147,7 @@ def reserve(authority, snapshot, *, max_focus, max_open_prs, open_pr_count, over
         released = []
         on_hold = []
         silent = []
+        silent_records = []
         kept = []
         inherited = False
         for entry in registry["slots"]:
@@ -174,6 +183,7 @@ def reserve(authority, snapshot, *, max_focus, max_open_prs, open_pr_count, over
             elif _silent(authority, rec):
                 kept.append(entry)  # not counted, but a worker that was only cut off counts again with its next heartbeat
                 silent.append((resource.kind.value, resource.number))
+                silent_records.append((resource, existing.oid))
             elif (resource.kind == ResourceKind.PR and rec.lifecycle == ClaimLifecycle.WAITING
                   and rec.wake_condition == "status:WAITING-CI"
                   and type(open_prs) is not int and resource.number not in open_prs):
@@ -197,6 +207,9 @@ def reserve(authority, snapshot, *, max_focus, max_open_prs, open_pr_count, over
         registry["slots"] = slots
         changed = authority.store.write_json(registry, FILE, parent_oid=before, message="Reserve scheduler capacity")
         revision = authority.store.write_record(replace(current.record, operation_id="reserve:" + uuid4().hex), current.oid)
+        if any((latest := authority.read(resource)) is None or latest.oid != oid
+               for resource, oid in silent_records):
+            continue
         if authority.store.compare_and_swap({REF: (before, changed), current.ref: (current.oid, revision)}):
             if report is not None:
                 report.update(
