@@ -146,7 +146,7 @@ class ResumeStopsForUpgradeTests(unittest.TestCase):
 
         self.assertFalse(worker.is_alive(), "resume pass did not finish")
         ran, states, logs, _batch_steps = result[0]
-        self.assertEqual(ran, [11, 12])
+        self.assertEqual(sorted(ran), [11, 12])  # two workers start side by side, in either order
         self.assertEqual(states[13], {"status": "WAITING-CI", "head": "a" * 40})
         self.assertEqual(states[14], {"status": "WAITING-CI", "head": "a" * 40})
         self.assertEqual(
