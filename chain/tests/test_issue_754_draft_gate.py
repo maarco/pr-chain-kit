@@ -53,6 +53,7 @@ def land_with_required_draft_dod(
     fresh_dod_offset=None, stale_dod_offset=None, pre_ready_failure_then_pass=False,
     pre_ready_failure_persists=False, ready_offset=-5,
     prior_ready_event=False, ready_event_delayed=False, pre_ready_dod_equal_ready_timestamp=False,
+    pass_dod_offset=None,
 ):
     tmp_path = Path(tempfile.mkdtemp(prefix="land-", dir=tmp_path))
     root = Path(__file__).resolve().parents[2]
@@ -63,7 +64,10 @@ def land_with_required_draft_dod(
     )
     pre_ready_dod_offset = ready_offset if pre_ready_dod_equal_ready_timestamp else ready_offset - 5
     pre_ready_dod_at = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(clock_start + pre_ready_dod_offset))
-    post_ready_dod_at = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(clock_start + ready_offset + 5))
+    post_ready_dod_at = time.strftime(
+        "%Y-%m-%dT%H:%M:%SZ",
+        time.gmtime(clock_start + (pass_dod_offset if pass_dod_offset is not None else ready_offset + 5)),
+    )
     ready_event_at = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(clock_start + ready_offset))
     prior_ready_event_at = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(clock_start + ready_offset - 20))
     stale_dod_at = time.strftime(
@@ -253,6 +257,24 @@ def test_landing_paths_wait_for_pass_when_pre_ready_failure_shares_ready_timesta
             assert (ready.parent / "merge-attempted").exists()
 
 
+def test_landing_paths_wait_when_pass_shares_ready_timestamp(tmp_path):
+    head = "a" * 40
+    after = {"state": "OPEN", "isDraft": False, "author": {"login": "owner"}, "headRefOid": head,
+             "baseRefOid": "b" * 40, "baseRefName": "main", "mergeStateStatus": "CLEAN", "reviewDecision": "",
+             "statusCheckRollup": [{"name": "dod/ready-for-review", "conclusion": "SUCCESS"}],
+             "mergedBy": None, "mergeCommit": None}
+    for approve_only in (False, True):
+        result, ready = land_with_required_draft_dod(
+            tmp_path, after, approve_only=approve_only, pre_ready_failure_then_pass=True, ready_offset=0,
+            pre_ready_dod_equal_ready_timestamp=True, pass_dod_offset=0,
+        )
+        output = result.stdout + result.stderr
+        assert ready.exists()
+        assert result.returncode != 0, output
+        assert "dod/ready-for-review still red and not re-run since ready" in output, output
+        assert not (ready.parent / "merge-attempted").exists(), output
+
+
 def test_landing_paths_wait_on_failure_that_started_before_ready(tmp_path):
     head = "a" * 40
     after = {"state": "OPEN", "isDraft": False, "author": {"login": "owner"}, "headRefOid": head,
@@ -372,6 +394,8 @@ if __name__ == "__main__":  # the kit runs each test file as a script; the disco
         test_approve_only_waits_for_pass_after_a_failure_started_before_ready(Path(d))
     with tempfile.TemporaryDirectory() as d:
         test_landing_paths_wait_for_pass_when_pre_ready_failure_shares_ready_timestamp(Path(d))
+    with tempfile.TemporaryDirectory() as d:
+        test_landing_paths_wait_when_pass_shares_ready_timestamp(Path(d))
     with tempfile.TemporaryDirectory() as d:
         test_landing_paths_wait_on_failure_that_started_before_ready(Path(d))
     with tempfile.TemporaryDirectory() as d:
