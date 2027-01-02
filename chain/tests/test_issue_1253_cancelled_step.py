@@ -25,6 +25,11 @@ def tests_job():
     return text.split("\n  tests:\n", 1)[1].split("\n  recovery:\n", 1)[0]
 
 
+def recovery_job():
+    text = (ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
+    return text.split("\n  recovery:\n", 1)[1].split("\n  package:\n", 1)[0]
+
+
 def step_run(name):
     block = tests_job().split(f"- name: {name}\n", 1)[1].split("run: |\n", 1)[1]
     lines = []
@@ -97,6 +102,48 @@ class CancelledStep(unittest.TestCase):
     def test_cancelled_tests_step_leaves_no_test_running(self):
         self.run_step(step_run("Tests"),
                       "import os, time\nopen({pid!r}, 'w').write(str(os.getpid()))\ntime.sleep(120)\n")
+
+    def test_cancelled_recovery_xargs_step_stops_test_child(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            work = Path(tmp)
+            pidfile = work / "pid"
+            step = work / "step.sh"
+            child = (
+                "import os, time\n"
+                f"open({str(pidfile)!r}, 'w').write(str(os.getpid()))\n"
+                "time.sleep(120)\n"
+            )
+            command = f"{shlex.quote(sys.executable)} -c {shlex.quote(child)}"
+            step.write_text("printf 'one\\n' | xargs -P 1 -I{} sh -c "
+                            f"{shlex.quote(command)} _ {{}}\n")
+            shell = re.search(r"^\s+shell: (.+\{0\})$", recovery_job(), re.M)
+            argv = shlex.split(shell.group(1) if shell else "bash -e {0}")
+            argv = [str(step) if a == "{0}" else str(ROOT / a) if a.startswith(".github/") else a
+                    for a in argv]
+            env = dict(os.environ, RUNNER_TEMP=tmp)
+            proc = subprocess.Popen(argv, cwd=work, env=env, stdout=subprocess.DEVNULL,
+                                    stderr=subprocess.DEVNULL, start_new_session=True)
+            pid = None
+            try:
+                self.assertTrue(until(lambda: pidfile.exists() and pidfile.read_text()),
+                                "the stand-in recovery test did not start")
+                pid = int(pidfile.read_text())
+                for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGKILL):
+                    if proc.poll() is not None:
+                        break
+                    proc.send_signal(sig)
+                    try:
+                        proc.wait(5)
+                    except subprocess.TimeoutExpired:
+                        pass
+                self.assertTrue(until(lambda: not alive(pid), 10),
+                                "the recovery xargs child outlived its cancelled step")
+            finally:
+                if pid is not None and alive(pid):
+                    os.kill(pid, signal.SIGKILL)
+                if proc.poll() is None:
+                    proc.kill()
+                proc.wait()
 
     def test_cancelled_tests_step_stops_descendant_in_own_session(self):
         self.run_step(step_run("Tests"),
