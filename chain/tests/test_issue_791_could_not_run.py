@@ -272,5 +272,16 @@ class CouldNotRun(unittest.TestCase):
         self.assertIn("`Result: reproduced`", text)
 
 
+
+    def test_wrapped_issue_step_requires_its_continuation(self):
+        issue = "## Steps to reproduce\n1. Open settings and edit the notification value.\n   Save it at 390px.\n"
+        partial = ("## Checks run\nAttempt: Step 1 | Ran: yes | Action: Open settings and edit the notification value. | "
+                   "Result: not reproduced\n\n## Not done\nnone\n\nBLOCKED cannot reproduce")
+        complete = ("## Checks run\nAttempt: Step 1 | Ran: yes | Action: Open settings and edit the notification value. Save it at 390px. | "
+                    "Result: not reproduced\n\n## Not done\nnone\n\nBLOCKED cannot reproduce")
+        self.assertEqual(self.build(partial, issue)[1], [])
+        self.assertEqual(len(self.build(complete, issue)[1]), 1)
+
+
 if __name__ == "__main__":
     unittest.main()
