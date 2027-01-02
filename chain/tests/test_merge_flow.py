@@ -1172,5 +1172,17 @@ def test_main_rejects_malformed_prs_option(value, tmp_path: Path, monkeypatch: p
     assert "Traceback" not in error
 
 
+@pytest.mark.parametrize("value", ['json:["tests, linux",]', 'json: ["build"', 'json:["ci", 1]'])
+def test_main_rejects_invalid_check_arrays(value, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys) -> None:
+    monkeypatch.chdir(tmp_path)
+    with pytest.raises(SystemExit) as stop:
+        cli.main(["--checks", value])
+
+    assert stop.value.code == 2
+    error = capsys.readouterr().err
+    assert "error: --checks" in error
+    assert "JSON array" in error
+
+
 if __name__ == "__main__":  # CI runs every test file as a script
     raise SystemExit(pytest.main([__file__, "-q", "-p", "no:cacheprovider"]))

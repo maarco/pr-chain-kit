@@ -625,10 +625,16 @@ def main(argv: list[str] | None = None) -> int:
         except ValueError as exc:
             raise SystemExit(str(exc)) from None
 
+    # Only the array form opts in: json:ci/tests is a literal check name.
+    strict_json = re.match(r"json:\s*\[", args.checks) is not None
+    # Unlike init, --checks has always treated spaces around commas as part of the name.
+    try:
+        checks = parse_required_checks(args.checks, strict_json=strict_json, strip_legacy=False)
+    except ValueError as exc:
+        parser.error(f"--checks: {exc}")
+
     root = Path(git(Path.cwd(), "rev-parse", "--show-toplevel")[1])
     repo = github_repo(git(root, "remote", "get-url", args.remote)[1])  # PRs listed and fetched from one repo
-    # Unlike init, --checks has always treated spaces around commas as part of the name.
-    checks = parse_required_checks(args.checks, strip_legacy=False)
     if args.land:
         return land_window(root, args.remote, repo, args.base, args.land, checks)
     listed: dict[int, str] = {}  # head each ready PR had when it was judged ready
