@@ -18,6 +18,12 @@ pc = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name
 loader.exec_module(pc)
 
 HEARTBEAT = ("worker heartbeat 2 on issue #34\n\nEnvironment `e1` · run `r1`\n\n<!-- pr-chain-event:" + "a" * 64 + " -->")
+HANDOFF = ("<!-- pr-chain:issue-handoff -->\n"
+           "**`pr-chain` stopped on this issue (`BLOCKED`)**\n\n"
+           "- **Actor:** `pr-chain` issue builder (`BLOCKED`)\n"
+           "- **Status change:** `BUILD-FAILED` -> `BLOCKED`\n"
+           "- **Why:** waiting for a fix\n"
+           "- **Next step:** retry\n\n<!-- pr-chain:comment-end -->")
 
 
 class OwnComments(unittest.TestCase):
@@ -26,10 +32,11 @@ class OwnComments(unittest.TestCase):
         self.addCleanup(folder.cleanup)
         self.root, self.writes = Path(folder.name), []
 
-    def review(self, outcome, change):
+    def review(self, outcome, change, comments=None):
         """The route of one review while `change` happens to the issue on GitHub."""
         issue = {"number": 34, "title": "Title", "body": "Text", "state": "OPEN", "updatedAt": "before",
-                 "labels": [{"name": "bug"}, {"name": "pr-chain/claim"}], "comments": [{"body": "First."}]}
+                 "labels": [{"name": "bug"}, {"name": "pr-chain/claim"}],
+                 "comments": comments if comments is not None else [{"id": 1, "body": "First."}]}
         decision = {"outcome": outcome, "explanation": "Read it.", "evidence": [{"reference": "x.py", "finding": "Seen."}],
                     "unverified": [], "related_issue": None, "related_pr": None, "comment": "Text."}
 
@@ -60,11 +67,25 @@ class OwnComments(unittest.TestCase):
 
     def test_its_own_comment_and_label_do_not_throw_the_answer_away(self):
         def heartbeat(issue):
-            issue["comments"].append({"body": HEARTBEAT})
+            issue["comments"].append({"id": 2, "author": {"login": "bot"}, "body": HEARTBEAT})
             issue["labels"][1]["name"] = "pr-chain/build"
 
         self.assertEqual(self.review("BUILD", heartbeat), "build")
         self.assertEqual(self.review("CLOSE_FIXED", heartbeat), "closed")
+
+    def test_edit_inside_its_own_chain_comment_asks_for_a_new_review(self):
+        def edit(issue):
+            issue["comments"][0]["body"] = HANDOFF.replace("waiting for a fix", "waiting for a fix; new evidence")
+
+        original = [{"id": 41, "author": {"login": "bot"}, "body": HANDOFF}]
+        self.assertEqual(self.review("BUILD", edit, comments=original), "retry")
+
+    def test_another_persons_comment_cannot_impersonate_a_chain_comment(self):
+        def copy_chain_comment(issue):
+            issue["comments"].append({"id": 42, "author": {"login": "someone"}, "body": HANDOFF})
+
+        for outcome in ("BUILD", "CLOSE_FIXED"):
+            self.assertEqual(self.review(outcome, copy_chain_comment), "retry")
 
     def test_a_change_by_somebody_else_still_asks_for_a_new_review(self):
         changes = {
