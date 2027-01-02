@@ -3985,7 +3985,7 @@ def file_followups(pr, vp, area=None):
         for flags in (first_flags, []):  # once more without labels when one of them was deleted in between
             try:
                 c = sh("gh", "issue", "create", "-R", REPO, "--title", title, "--body", body, *flags)
-            except RuntimeError as exc:  # a side note never stops the pull request it was found in (#1023)
+            except (RuntimeError, github.Limited) as exc:  # a side note never stops the pull request it was found in (#1023)
                 c = subprocess.CompletedProcess((), 1, "", str(exc))
             if not c.returncode or "could not add label" not in (c.stderr or ""):
                 break
