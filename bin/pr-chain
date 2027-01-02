@@ -52,6 +52,7 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager, nullcontext
 from datetime import datetime
 from difflib import SequenceMatcher
+from functools import partial
 import errno
 import fcntl
 import hashlib
@@ -445,7 +446,8 @@ def sh(*cmd, cwd=None, check=False, env=None, timeout=300):
         return p
     if argv and argv[0] == "gh":  # the rate-limit guard sees every gh call; blocked: return code 75, or Limited with check
         return github.run(argv[1:], env=env, cwd=cwd, check=check, timeout=timeout)
-    p = _spawn(argv, env=env, cwd=cwd, timeout=timeout)
+    start = partial(_spawn, argv, env=env, cwd=cwd, timeout=timeout)
+    p = procs.git_fetch(start) if argv[:1] == ["git"] and "fetch" in argv[1:4] else start()
     if check and p.returncode:
         raise RuntimeError(f"{' '.join(argv[:5])}: {(p.stderr or p.stdout)[-300:]}")
     return p

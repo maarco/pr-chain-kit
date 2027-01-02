@@ -2,6 +2,7 @@
 import os
 import shutil
 import subprocess
+import time
 from pathlib import Path
 
 
@@ -70,6 +71,20 @@ def pid_alive(pid):
     if result.returncode and not status:
         return False
     return not status.startswith("Z")
+
+
+def git_fetch(start):
+    """Run start(), a `git fetch`; again at most twice while git refuses a ref that another run is writing (#1310).
+
+    All runs of a repository fetch into one checkout. Git lets one of two fetches move a ref and refuses the other, although
+    nothing is wrong with the network or the branch. Every other answer is returned as it is."""
+    result = start()
+    for _ in range(2):
+        if not result.returncode or "cannot lock ref" not in (result.stderr or ""):
+            break
+        time.sleep(1)  # the other run still holds the ref's lock for a moment
+        result = start()
+    return result
 
 
 def kill_group(pgid, sig):
