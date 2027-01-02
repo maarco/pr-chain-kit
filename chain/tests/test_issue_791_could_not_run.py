@@ -268,8 +268,11 @@ class CouldNotRun(unittest.TestCase):
 
     def test_attempt_template_matches_report_contract(self):
         text = (ROOT / "chain/prompts/build.md").read_text()
-        self.assertIn("`Attempt: Step <number> | Ran: yes | Action: <exact step text> | Result: not reproduced`", text)
+        template = next(line.strip() for line in text.splitlines() if "Attempt: Step <number>" in line)
+        report = ("## Checks run\n" + template.replace("<number>", "1").replace(
+            "<exact step text>", "Press Save at 390px") + "\n\n## Not done\nnone\n\nBLOCKED cannot reproduce")
         self.assertIn("`Result: reproduced`", text)
+        self.assertEqual(len(self.build(report)[1]), 1)
 
 
 
