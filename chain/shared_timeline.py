@@ -11,7 +11,7 @@ import github
 from shared_publisher import Confirmed, PendingEffect, Unknown, matches_publisher
 
 # What the GitHub command line program prints when no issue was made. A lost answer (a timeout, a 5xx) is not one of these.
-REFUSED = re.compile(r"could not add label|has disabled issues|not accessible by|HTTP 4(?!08)\d\d", re.I)
+REFUSED = re.compile(r"could not add label|has disabled issues|not accessible by|rate.?limit|HTTP 4(?!08)\d\d", re.I)
 
 
 def _read(path, pages=False, env=None):
