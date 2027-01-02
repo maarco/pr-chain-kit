@@ -154,6 +154,7 @@ class RedesignAfterFails(unittest.TestCase):
 
     def test_stuck_report_parks_when_label_preflight_times_out(self):
         ctx = self.context()
+        ctx.repeats = "failed review 9 times"
 
         def timed_out(_names):
             raise RuntimeError("gh api labels request timed out")
