@@ -189,6 +189,28 @@ class FollowupLabels(unittest.TestCase):
                 self.assertEqual(left.get("kind"), "github-timeline")
                 self.authority.drop_effect(pc.SHARED_OWNER.snapshot, left["operation_id"])
 
+    def test_scout_files_issue_when_label_lookup_times_out(self):
+        root = Path(pc.WORK)
+
+        def sh(*args, **_kwargs):
+            if args[:2] == ("gh", "api") and "/labels/" in args[2]:
+                raise RuntimeError("label lookup timed out")
+            if args[:3] == ("gh", "issue", "create"):
+                return SimpleNamespace(returncode=0, stdout=f"https://github.com/{pc.REPO}/issues/51\n", stderr="")
+            return SimpleNamespace(returncode=0, stdout="0" * 40 + "\n", stderr="")
+
+        def agent(_role, _model, _brief, _wt, outdir, _pr):
+            (outdir / "issues.json").write_text('[{"title":"new finding","body":"details"}]')
+
+        with (patch.object(pc, "NO_BUILD", root / "NO_BUILD"), patch.object(pc, "WT_ROOT", root / "worktrees"),
+              patch.object(pc, "sh", sh), patch.object(pc, "make_wt", lambda *_a, **_k: None),
+              patch.object(pc, "drop_wt", lambda *_a, **_k: None), patch.object(pc, "run_agent", agent),
+              patch.object(pc, "render", lambda *_a, **_k: "scout brief"),
+              patch.object(pc, "src_path", lambda *_a, **_k: root),
+              patch.object(pc, "gh_client", lambda: SimpleNamespace(issues=lambda **_k: []))):
+            result = pc.scout(SimpleNamespace(scout_model="local-test", scout_max=1))
+        self.assertEqual(result, "ISSUES-CREATED [51]")
+
 
 if __name__ == "__main__":
     unittest.main()
