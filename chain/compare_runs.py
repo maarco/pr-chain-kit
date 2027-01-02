@@ -70,7 +70,10 @@ def _result(output: str) -> dict:
                     and all(value is None or (isinstance(value, int) and not isinstance(value, bool))
                             for value in metric_values)):
                 tokens = sum(value or 0 for value in metric_values)
-            return {"cost": record.get("total_cost_usd"), "tokens": tokens}
+            cost = record.get("total_cost_usd")
+            if not isinstance(cost, (int, float)) or isinstance(cost, bool):
+                cost = None
+            return {"cost": cost, "tokens": tokens}
     return {"cost": None, "tokens": None}
 
 
