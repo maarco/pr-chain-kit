@@ -21,6 +21,7 @@ with tempfile.TemporaryDirectory(prefix="board737-") as tmp:
     loader.exec_module(board)
     board.WORK = work
     live_issue_pr_references = board.issue_pr_references
+    live_issue_branch_statuses = board.issue_branch_statuses
     board.refresh_pick = lambda: None
     board.tok_maps = lambda: ({}, {})
     board.usd_maps = lambda: ({}, {})
@@ -222,6 +223,53 @@ with tempfile.TemporaryDirectory(prefix="board737-") as tmp:
             True,
             "saved issue",
         )
+
+        board.gh_cache.clear()
+        board.gh_errors.clear()
+        board.gh_failed_at.clear()
+        board.gh_busy.clear()
+        board.gh_cache["ilist:open"] = (
+            time.time() - 91,
+            [{"number": 737, "title": "saved issue", "state": "OPEN", "updatedAt": "2026-12-29T12:00:00Z"}],
+        )
+        board.gh_cache["repocounts"] = (time.time() - 1, stale_count_snapshot())
+        board.gh_cache["issue-pr-references"] = (time.time() - 1, cached_issue_references())
+        board.issue_pr_references = lambda _fresh=False, with_meta=False: ({}, time.time() - 1, False)
+        board.issue_branch_statuses = live_issue_branch_statuses
+        board.issue_branch_status_cache.update(key=None, at=0.0, statuses={}, failed=False, busy=False)
+        issue_release, branch_started, branch_release = threading.Event(), threading.Event(), threading.Event()
+
+        def delayed_issue_refresh(_which):
+            issue_release.wait(3)
+            return [{"number": 737, "title": "fresh issue", "state": "OPEN", "updatedAt": "2026-12-30T12:00:00Z"}]
+
+        def held_branch_status(*_args, **_kwargs):
+            branch_started.set()
+            branch_release.wait(3)
+            return SimpleNamespace(stdout="")
+
+        board.issue_rows = delayed_issue_refresh
+        board.subprocess.run = held_branch_status
+        answers, response_ready = [], threading.Event()
+
+        def issue_request():
+            try:
+                answers.append(get("/api/issues?state=open"))
+            finally:
+                response_ready.set()
+
+        worker = threading.Thread(target=issue_request)
+        worker.start()
+        try:
+            assert branch_started.wait(1), "cold branch-status lookup did not start"
+            returned_while_branch_pending = response_ready.wait(0.5)
+        finally:
+            branch_release.set()
+            issue_release.set()
+            worker.join(5)
+        assert returned_while_branch_pending, "the cached issue response waited for branch-status lookup"
+        assert len(answers) == 1 and answers[0]["refreshing"] is True, answers
+        assert answers[0]["issues"][0]["title"] == "saved issue", answers
     finally:
         server.shutdown()
         server.server_close()
