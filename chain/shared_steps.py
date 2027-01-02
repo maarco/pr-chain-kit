@@ -2950,7 +2950,7 @@ def _wake_satisfied(ctx, selected, snapshot):
         except Exception as exc:  # noqa: BLE001 -- a human signal transport error cannot wake parked work
             return True, _passed_over(ctx, selected["number"], "approval", exc)
     if status == "WAITING-CI":
-        if state.get("ci_wait") in ("review", "land-audit"):
+        if state.get("ci_wait") == "review":
             head = state.get("head") or state.get("gate_head")
         else:
             head = state.get("gate_head") or state.get("head")

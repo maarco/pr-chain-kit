@@ -118,7 +118,7 @@ emitted = set()
 for line in text.splitlines():
     if "die(" in line and "def die" not in line:
         emitted |= set(re.findall(r'"([A-Z]{2,}(?:-[A-Z]+)*)"', line)) - not_status
-emitted |= {"CI-RED", "CI-TIMEOUT", "CI-HEAD-MOVED", "CI-MISSING", "MERGED", "LAND-STOPPED", "AWAIT-HUMAN"}
+emitted |= {"CI-RED", "CI-TIMEOUT", "CI-HEAD-MOVED", "MERGED", "LAND-STOPPED", "AWAIT-HUMAN"}
 check("every end state the code sets is in flow.json", sorted(emitted - set(ends)), [])
 check("retryable states come from the configured workflow", sorted(pc.RETRYABLE),
       sorted(k for k, v in chain_engine.load_flow()["end_states"].items() if v.get("retryable")))
@@ -168,7 +168,7 @@ ci_flow = {
     "end_states": {s: {"means": s} for s in ("CLOSED", "NOT-OURS", "WAITING-CI", "READY")},
     "limits": {},
 }
-saved_ci = {k: getattr(pc, k) for k in ("DRY", "ci_pending", "ci_landing_status", "pr_info", "branch_head", "chain_label", "log", "ledger",
+saved_ci = {k: getattr(pc, k) for k in ("DRY", "ci_pending", "pr_info", "branch_head", "chain_label", "log", "ledger",
                                        "release", "cleanup_pr", "run_agent", "run_chain")}
 pc.DRY = False
 pc.pr_info = lambda pr: {"state": "OPEN", "author": {"login": next(iter(pc.OUR_AUTHORS))}, "files": [], "headRefOid": "flow-head"}
@@ -183,9 +183,6 @@ chain_engine.shared_steps.remote_resume_candidates = lambda probe: []  # this fi
 def flow_ci_case(pr, reader):
     pc.state_path(pr).unlink(missing_ok=True)
     pc.ci_pending = reader
-    def landing_status(_pr, head):
-        return ("pending", ["ci/tests"]) if reader(_pr, head) else ("green", [])
-    pc.ci_landing_status = landing_status
     error = None
     try:
         result = chain_engine.run(vars(pc), pr, types.SimpleNamespace(), flow=ci_flow)

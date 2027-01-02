@@ -4,7 +4,6 @@ that outcome goes. A step that ends the run sets ctx.why (the reason die() recor
 flow.json routes to an end state."""
 import json
 import re
-import time
 from pathlib import Path
 
 # What a failed landing says when the base branch moved under the pull request: land_pr.py's "#N is BEHIND" and GitHub's
@@ -148,8 +147,6 @@ def mode(ctx, args):
     if ctx.approved:  # an approval skips all review
         ctx.head, ctx.need_ui = ctx.approved["gate_head"], False
         return "approved"
-    if ctx.prev.get("status") == "WAITING-CI" and ctx.prev.get("ci_wait") == "land-audit":
-        return "land"
     return "land" if ctx.from_gate else "run"  # `land` skips the review loop and goes straight to the audit
 
 
@@ -486,17 +483,7 @@ def ci_pending_review(ctx, args):
     h = None
     try:
         h = _head(ctx)
-        status, names = pc.ci_landing_status(ctx.pr, h)
-        if status == "red":
-            listed = ", ".join(f"`{name}`" for name in names)
-            ctx.why = f"required CI is red at {h[:8]} before review: {listed}"
-            return "red"
-        if status == "missing":
-            listed = ", ".join(f"`{name}`" for name in names)
-            ctx.why = f"required checks did not finish successfully at {h[:8]}: {listed}; review did not start"
-            return "missing"
-        pending = status in ("pending", "unreadable")
-        unreadable = status == "unreadable"
+        pending = pc.ci_pending(ctx.pr, h)
     except Exception:  # noqa: BLE001 - unreadable required status stays held for resume to retry
         pending, unreadable = True, True
     if not pending:
@@ -779,50 +766,15 @@ def agent_fix(ctx, args):
 
 
 # ---------------------------------------------------------------- landing: fold, cover a moved head, UI final, CI, merge
-def _land_ci_result(ctx, state, names, head):
-    pc = ctx.pc
-    ctx.head = head
-    listed = ", ".join(f"`{name}`" for name in names) or "required checks"
-    if state == "green":
-        return None
-    if state in ("pending", "unreadable"):
-        old = (getattr(ctx, "st0", {}) or {}).get("ci_wait_at") or {}
-        pc.set_state(ctx.pr, ci_wait="land-audit", ci_settled=False, ci_wait_long=False, head=head,
-                     ci_wait_at={head: old.get(head) or time.time()})
-        ctx.why = (f"required checks are unreadable at {head[:8]}; landing audit waits until their status can be read"
-                   if state == "unreadable" else
-                   f"required checks still running at {head[:8]} ({listed}); landing audit waits for CI")
-        return "pending"
-    if state == "red":
-        ctx.why = f"required CI is red at {head[:8]} before the landing audit: {listed}"
-        return "red"
-    ctx.why = f"required checks did not finish successfully at {head[:8]}: {listed}; the landing audit did not start"
-    return "missing"
-
-
-def _land_ci(ctx, head):
-    if ctx.pc.DRY:
-        return None
-    state, names = ctx.pc.ci_landing_status(ctx.pr, head)
-    return _land_ci_result(ctx, state, names, head)
-
-
 def agent_land_audit(ctx, args):
     pc, pr = ctx.pc, ctx.pr
-    previous = getattr(ctx, "prev", {}) or {}
-    wait_resume = previous.get("status") == "WAITING-CI" and previous.get("ci_wait") == "land-audit"
-    if not ((ctx.from_gate or wait_resume) and not ctx.a.no_gate and not ctx.approved):
+    if not (ctx.from_gate and not ctx.a.no_gate and not ctx.approved):
         return "skip"
     if pc.fold(pr, pc.pr_info(pr)) is None:
         status, ctx.why = pc.landing_conflict(pr, ctx.a, "land-audit", None)
         if status:
             return "fetch_failed" if status == "FETCH-FAILED" else "fold_conflict"
-    head = pc.branch_head(pc.pr_info(pr))
-    if (outcome := _land_ci(ctx, head)) is not None:
-        return outcome
     g, gp, ctx.head = pc.audit_current(pr, ctx.a, "land", ctx.first_head)
-    if g.startswith("CI-"):
-        return _land_ci_result(ctx, g[3:].lower(), gp or [], ctx.head)
     pc.ledger(pr=pr, stage="audit", n="land", verdict=g, head=ctx.head, model=_model(ctx, args))
     if g == "FETCH-FAILED":
         return _fetch_failed(ctx, ctx.head, f"the remote fetch of {ctx.head[:8]} failed before the landing audit")
@@ -851,14 +803,10 @@ def land_try(ctx, args):
 
 def agent_land_cover(ctx, args):
     pc, pr, tries = ctx.pc, ctx.pr, ctx.counts["land_laps"]
-    if (outcome := _land_ci(ctx, ctx.cur)) is not None:
-        return outcome
     g, gp, covered, how = pc.cover_moved_head(pr, ctx.a, ctx.head, f"land{tries}", ctx.first_head)
     if g == "FETCH-FAILED":
         return _fetch_failed(ctx, ctx.cur, f"the remote fetch of {ctx.cur[:8]} failed before the addendum")
     ctx.cur = covered or ctx.cur  # the audit folds main in when it moved again, so it can judge a newer head than land_try saw (#652)
-    if g.startswith("CI-"):
-        return _land_ci_result(ctx, g[3:].lower(), gp or [], ctx.cur)
     ctx.how, ctx.gp = how, gp
     if g in ("BEHIND", "CONFLICT") and tries < pc.DRIFT_TRIES:
         return "retry"  # main moved again before the reviewer could start: fold again; head stays the audited one
@@ -987,16 +935,10 @@ def human_gate(ctx, args):
 
 def ci_pending_land(ctx, args):
     pc = ctx.pc
-    if not pc.DRY:
-        status, missing = pc.ci_landing_status(ctx.pr, ctx.head)
-        if status == "missing":
-            return _land_ci_result(ctx, status, missing, ctx.head)
-        if status in ("pending", "unreadable"):
-            pc.set_state(ctx.pr, gate_head=ctx.head, reviewer=ctx.reviewer)
-            ctx.why = (f"required CI status is unreadable at {ctx.head[:8]}; the slot is free, resume retries the status read"
-                       if status == "unreadable" else
-                       f"required checks still running at {ctx.head[:8]}; the slot is free, resume lands it after CI")
-            return "pending"
+    if not pc.DRY and pc.ci_pending(ctx.pr, ctx.head):  # watching CI is no work for a slot: resume lands it once CI finishes
+        pc.set_state(ctx.pr, gate_head=ctx.head, reviewer=ctx.reviewer)
+        ctx.why = f"required checks still running at {ctx.head[:8]}; the slot is free, resume lands it after CI"
+        return "pending"
     return "settled"
 
 
