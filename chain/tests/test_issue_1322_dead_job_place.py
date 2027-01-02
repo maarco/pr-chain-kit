@@ -87,6 +87,27 @@ class DeadJobPlace(unittest.TestCase):
         self.authority.heartbeat(dead.record.resource, dead.record.generation, dead.record.run_id)
         self.assertEqual(self.taken(), 1)
 
+    def test_a_heartbeat_during_the_reservation_scan_keeps_the_place(self):
+        dead = self.claim(DEAD)
+        self.assertTrue(self.reserve(dead, focus=1))
+        self.now += TAKEOVER_MS + 1
+        newcomer = self.claim(NEXT)
+        original_read = self.authority.read
+        raced = False
+
+        def read(resource):
+            nonlocal raced
+            snapshot = original_read(resource)
+            if resource == dead.record.resource and not raced:
+                raced = True
+                self.authority.read = original_read
+                self.authority.heartbeat(resource, dead.record.generation, dead.record.run_id)
+                self.authority.read = read
+            return snapshot
+
+        self.authority.read = read
+        self.assertFalse(self.reserve(newcomer, focus=1))
+
 
 class DeadJobLog(places.Case):
     def test_the_place_log_says_why_the_place_is_free(self):
