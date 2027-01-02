@@ -10,6 +10,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -34,7 +35,11 @@ INFO = {"number": 7, "isCrossRepository": False, "headRefName": "topic"}
 class FetchRace(unittest.TestCase):
     def setUp(self):
         self.pauses = []
-        pause = patch.object(pc.time, "sleep", self.pauses.append)
+        self.on_pause(self.pauses.append)
+
+    def on_pause(self, call):
+        """Stand in for the pause of git_fetch alone: on Linux, subprocess sleeps through the same time module."""
+        pause = patch.object(pc.procs, "time", SimpleNamespace(sleep=call))
         pause.start()
         self.addCleanup(pause.stop)
 
@@ -97,7 +102,8 @@ class FetchRace(unittest.TestCase):
         new = subprocess.run(["git", "-C", str(up), "rev-parse", "HEAD"], check=True, capture_output=True, text=True).stdout.strip()
         other_run = work / f".git/refs/remotes/origin/{pc.CFG.branch}.lock"
         other_run.touch()
-        with patch.object(pc, "CHECKOUT", work), patch.object(pc.time, "sleep", lambda _: other_run.unlink()):
+        self.on_pause(lambda _: other_run.unlink())
+        with patch.object(pc, "CHECKOUT", work):
             self.assertEqual(pc.fetch(INFO), new)
 
 
