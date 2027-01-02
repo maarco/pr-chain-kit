@@ -167,6 +167,7 @@ def test_all_bot_comments_are_paginated_before_resolution():
     pc.land = lambda *_args, **_kwargs: "APPROVED"
 
     def api(*args):
+        assert not pc._shared_gh_write(list(args)), f"review-thread query was treated as a shared write: {args}"
         query = next((arg[6:] for arg in args if arg.startswith("query=")), "")
         if "reviewThreads" in query:
             return {"data": {"repository": {"pullRequest": {"reviewThreads": {
