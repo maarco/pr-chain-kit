@@ -33,6 +33,7 @@ class UIDisputeTest(unittest.TestCase):
         spec = importlib.util.spec_from_loader("pc696", loader)
         self.pc = importlib.util.module_from_spec(spec)
         loader.exec_module(self.pc)
+        self.pc.one_minute_load_per_core = lambda: 0.0
         self.pc.WORK = self.root / "work"
         self.pc.WT_ROOT = self.root / "wt"
         self.pc.WORK.mkdir(parents=True, exist_ok=True)

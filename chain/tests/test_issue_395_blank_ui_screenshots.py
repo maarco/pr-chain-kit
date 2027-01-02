@@ -89,7 +89,14 @@ def load_chain(tmp_path):
     module = importlib.util.module_from_spec(importlib.util.spec_from_loader(name, loader))
     sys.modules[name] = module
     loader.exec_module(module)
+    module.one_minute_load_per_core = lambda: 0.0
     return module
+
+
+def test_load_chain_uses_idle_host_load():
+    with tempfile.TemporaryDirectory() as directory:
+        chain = load_chain(Path(directory))
+        assert chain.one_minute_load_per_core() == 0.0
 
 
 def test_blank_review_screenshot_is_retried_once_then_returns_no_verdict():
@@ -817,6 +824,7 @@ def test_cached_pass_with_unchecked_screenshot_is_rejected_when_no_retry_is_left
 
 
 if __name__ == "__main__":
+    test_load_chain_uses_idle_host_load()
     test_blank_review_screenshot_is_retried_once_then_returns_no_verdict()
     test_shooter_retry_record_stops_ui_review_after_persistent_blank()
     test_unretried_blank_screenshot_still_gets_one_retry()

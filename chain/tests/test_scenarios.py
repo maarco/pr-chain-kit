@@ -419,6 +419,7 @@ check("stack broken: the PR fixer never ran", left["fixes_left"], 1)
 # the real ui_review: a STACK-BROKEN first line becomes STACK-DOWN, posts nothing, and is judged again on the next run
 ucalls = []
 real = load_scenario_module("pc2")
+real.one_minute_load_per_core = lambda: 0.0
 __import__("gh_legacy").legacy(real)  # its gh_json stubs answer the GitHub client too (#353)
 _real_sh0 = real.sh
 real.sh = lambda *c, **k: types.SimpleNamespace(returncode=0, stdout="", stderr="") if c[:1] == ("gh",) else _real_sh0(*c, **k)  # tests never reach GitHub: every gh call is a no-op success unless a check stubs sh itself

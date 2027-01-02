@@ -56,6 +56,7 @@ with tempfile.TemporaryDirectory(prefix="ui-review-support-") as tmp:
     old_quality = sys.modules.pop("screenshot_quality", None)
     sync_api = types.ModuleType("playwright.sync_api")
     sync_api.sync_playwright = lambda: None
+    sync_api.TimeoutError = TimeoutError
     playwright = types.ModuleType("playwright")
     playwright.sync_api = sync_api
     sys.modules.update({"playwright": playwright, "playwright.sync_api": sync_api})

@@ -56,6 +56,10 @@ class Browser:
         pass
 
 
+class PlaywrightTimeout(Exception):
+    pass
+
+
 fake_browser = Browser()
 
 
@@ -72,10 +76,12 @@ class Playwright:
 
 sync_api = types.ModuleType("playwright.sync_api")
 sync_api.sync_playwright = Playwright
+sync_api.TimeoutError = PlaywrightTimeout
 playwright = types.ModuleType("playwright")
 playwright.sync_api = sync_api
 sys.modules.update({"playwright": playwright, "playwright.sync_api": sync_api})
 quality = types.ModuleType("screenshot_quality")
+quality.one_minute_load_per_core = lambda: 4.25
 quality_calls = {}
 
 
@@ -124,3 +130,76 @@ with tempfile.TemporaryDirectory() as tmp:
     assert len(captured) == 12, f"uncheckable screenshot was not re-shot once: {len(captured)} shots"
     retries = json.loads((Path(tmp) / "screenshot-retries.json").read_text())
     assert len(retries["unchecked"]) == 6 and not retries["blank"], retries
+
+original_goto = Page.goto
+original_reload = Page.reload
+
+
+def timed_out_reload(*_args, **_kwargs):
+    raise PlaywrightTimeout("page.reload timed out")
+
+
+Page.reload = timed_out_reload
+quality.screenshot_color_count = lambda _path: 1
+fake_browser.pages.clear()
+with tempfile.TemporaryDirectory() as mixed_tmp:
+    sys.argv = ["ui_shoot.py", "--url", "https://example.test", "--out", mixed_tmp]
+    try:
+        runpy.run_path(str(Path(__file__).parents[1] / "ui_shoot.py"))
+    except PlaywrightTimeout:
+        pass
+    else:
+        raise AssertionError("a timed-out retry must still fail the screenshot command")
+    reports = list(Path(mixed_tmp).glob("screenshot-attempt-*.json"))
+    assert len(reports) == 1, f"the mixed screenshot run was not recorded: {reports}"
+    attempt = json.loads(reports[0].read_text())
+    assert attempt["status"] == "timeout" and attempt["operation"] == "reload", attempt
+    assert attempt.get("screenshots_completed") == 1, attempt
+Page.reload = original_reload
+
+
+def timed_out_goto(*_args, **_kwargs):
+    raise PlaywrightTimeout("page.goto timed out")
+
+
+Page.goto = timed_out_goto
+with tempfile.TemporaryDirectory() as timeout_tmp:
+    sys.argv = ["ui_shoot.py", "--url", "https://example.test", "--out", timeout_tmp]
+    try:
+        runpy.run_path(str(Path(__file__).parents[1] / "ui_shoot.py"))
+    except PlaywrightTimeout:
+        pass
+    else:
+        raise AssertionError("a timed-out navigation must still fail the screenshot command")
+    reports = list(Path(timeout_tmp).glob("screenshot-attempt-*.json"))
+    assert len(reports) == 1, f"the screenshot timeout was not recorded: {reports}"
+    attempt = json.loads(reports[0].read_text())
+    assert attempt["status"] == "timeout" and attempt["operation"] == "goto", attempt
+    assert attempt["load_per_core"] == 4.25, attempt
+Page.goto = original_goto
+
+original_evaluate = Page.evaluate
+
+
+def timed_out_overflow_evaluation(_self, script, *_args, **_kwargs):
+    if "scrollWidth" in script:
+        raise PlaywrightTimeout("overflow evaluation timed out")
+    return original_evaluate(_self, script)
+
+
+Page.evaluate = timed_out_overflow_evaluation
+fake_browser.pages.clear()
+with tempfile.TemporaryDirectory() as overflow_tmp:
+    sys.argv = ["ui_shoot.py", "--url", "https://example.test", "--out", overflow_tmp]
+    try:
+        runpy.run_path(str(Path(__file__).parents[1] / "ui_shoot.py"))
+    except PlaywrightTimeout:
+        pass
+    else:
+        raise AssertionError("a timed-out overflow check must still fail the screenshot command")
+    reports = list(Path(overflow_tmp).glob("screenshot-attempt-*.json"))
+    assert len(reports) == 1, f"the overflow timeout was not recorded: {reports}"
+    attempt = json.loads(reports[0].read_text())
+    assert attempt["status"] == "timeout" and attempt["operation"] == "evaluate", attempt
+    assert attempt["load_per_core"] == 4.25, attempt
+Page.evaluate = original_evaluate

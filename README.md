@@ -197,6 +197,7 @@ user config; `PR_CHAIN_CONFIG` wins over both. From a clone, board prompt edits 
 | `[paths] models_file` | Which model runs each stage (`commands.json` and `profiles.json` sit beside it). The board edits the same file. `init` points it at `~/.config/pr-chain/`. |
 | `[agent] require_sandbox` | For the `host` runner. Reviewers run under macOS `sandbox-exec` or Linux `bwrap` with writes to the checkout denied. Set this to `false` only when neither is installed: then a reviewer that changed the worktree has its verdict thrown out. |
 | `[ui] enabled` | `false` skips UI review, screenshots and the app stack. |
+| `[ui] load_per_core_limit` | UI screenshot checks wait and release their PR slot while the one-minute host load per core is above this positive finite limit (default `3`). |
 | `[ui] frontend_dir` | Frontend folder whose lockfile determines stage dependencies. Matching lockfiles share a cached install; differing lockfiles get a stage-local `npm ci`. Old shared installs remain available to running stages. |
 | `[ui] build_dirs` | Folders the UI reviewer may build in, by default `dist` in the frontend folder. The host UI stage also gets writable Vite caches in its private dependencies. |
 | `[notify] command` | Pages you when the loop is down, called with one message argument. |

@@ -1223,6 +1223,20 @@ def lane_info(n, led):
     return dict(pr=n, step=step, round=st.get("round"), ui=row.get("ui", False), done=done)
 
 
+def ui_busy_wait_count():
+    count = 0
+    for path in (WORK / "prs").glob("*/STATE.json"):
+        try:
+            saved = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        reason = saved.get("why") if isinstance(saved, dict) else None
+        if (isinstance(saved, dict) and saved.get("status") == "UI-NO-VERDICT"
+                and isinstance(reason, str) and reason.lower().startswith("computer busy:")):
+            count += 1
+    return count
+
+
 # File times can lag the run start by a few milliseconds (#520); keep the allowance narrow so prior-run files stay hidden.
 MTIME_SLACK = 0.02
 
@@ -1273,6 +1287,7 @@ def state(pick_pr=None):
     led = ledger_rows()
     out = dict(now=time.strftime("%H:%M:%S"), loop_on=loop_on, chain_on=chain_on, stop=(WORK / "STOP").exists(), steps=STEPS,
                log=[ln[:220] for ln in lines[-60:]], current=None, queue=pick_cache["rows"], pick_age=int(time.time() - pick_cache["at"]))
+    out["computer_busy_waits"] = ui_busy_wait_count()
     out["model_limits"] = model_limit_rows()
     out["threads"] = read_threads()
     out["processes"] = processes
@@ -1581,7 +1596,7 @@ function paintState(s){window.lastS=s;
  $('process-list').innerHTML='<div class="process-row"><b>Loop</b><code>'+esc(s.loop_command||(s.loop_on?'Running':'Stopped'))+'</code></div>'+((s.processes||[]).map(cmd=>'<div class="process-row"><b>Chain</b><code>'+esc(cmd)+'</code></div>').join('')||'<div class="process-row"><b>Chain</b><code>Idle</code></div>');
  if(s.build&&s.build!==BUILD){try{if(sessionStorage.getItem('rl')!==s.build){sessionStorage.setItem('rl',s.build);location.reload();return}}catch(e){}}
  const c=s.current;if((c?c.pr:0)!==curPr){curPr=c?c.pr:0;paintPrs()}
- $('meta').innerHTML=`<span>Loop <b class="${s.loop_on?'on':'off'}">${s.loop_on?'running':'not running'}</b>${s.loop_on?'':' <button class="board-action startloop" onclick="startLoop(this)" title="Starts pr-chain-loop in the background, logging to logs/loop.log. Clears a stop request first.">Start Loop</button>'}</span><span>Chain <b class="${s.chain_on?'on':''}">${s.chain_on?'working':(s.processes||[]).length?'checking':'idle'}</b></span>${s.building!=null?`<span>Building <b class="on">${(s.building_all||[]).length?s.building_all.map(n=>'#'+n).join(' '):'an issue'}</b>`:''}</span>${s.stop?`<span><b class="warn">stop requested</b>${s.loop_on?' <button class="board-action startloop" onclick="startLoop(this)" title="Clears the STOP file so the running loop can continue.">Resume Loop</button>':''}</span>`:''}<span>Main-drift refolds today <b>${s.drift_today}</b></span><span title="${s.tok.runs} agent runs today${s.tok.missing?', '+s.tok.missing+' with no count in their log':''}"><a href="/spend">Tokens today</a> <b>${tk(s.tok.today)}</b>${us(s.tok.usd)}</span>${s.github_paused_until?`<span class="dim">GitHub paused until ${new Date(s.github_paused_until*1000).toTimeString().slice(0,5)}</span>`:''}${(s.model_limits||[]).map(m=>m.error?`<span class="warn">${esc(m.error)}</span>`:`<span class="warn">Model command ${esc(m.command)} out of usage since ${esc(m.since)}; next check ${esc(m.next_check)}</span>`).join('')}<span>${s.now}</span>`;
+ $('meta').innerHTML=`<span>Loop <b class="${s.loop_on?'on':'off'}">${s.loop_on?'running':'not running'}</b>${s.loop_on?'':' <button class="board-action startloop" onclick="startLoop(this)" title="Starts pr-chain-loop in the background, logging to logs/loop.log. Clears a stop request first.">Start Loop</button>'}</span><span>Chain <b class="${s.chain_on?'on':''}">${s.chain_on?'working':(s.processes||[]).length?'checking':'idle'}</b></span>${s.building!=null?`<span>Building <b class="on">${(s.building_all||[]).length?s.building_all.map(n=>'#'+n).join(' '):'an issue'}</b>`:''}</span>${s.stop?`<span><b class="warn">stop requested</b>${s.loop_on?' <button class="board-action startloop" onclick="startLoop(this)" title="Clears the STOP file so the running loop can continue.">Resume Loop</button>':''}</span>`:''}<span>Computer busy waits <b class="${s.computer_busy_waits?'warn':''}">${s.computer_busy_waits||0}</b></span><span>Main-drift refolds today <b>${s.drift_today}</b></span><span title="${s.tok.runs} agent runs today${s.tok.missing?', '+s.tok.missing+' with no count in their log':''}"><a href="/spend">Tokens today</a> <b>${tk(s.tok.today)}</b>${us(s.tok.usd)}</span>${s.github_paused_until?`<span class="dim">GitHub paused until ${new Date(s.github_paused_until*1000).toTimeString().slice(0,5)}</span>`:''}${(s.model_limits||[]).map(m=>m.error?`<span class="warn">${esc(m.error)}</span>`:`<span class="warn">Model command ${esc(m.command)} out of usage since ${esc(m.since)}; next check ${esc(m.next_check)}</span>`).join('')}<span>${s.now}</span>`;
  $('cur').className='pr'+(c?'':' idle');
  $('cur').hidden=!c&&s.chain_on;
  $('cur').innerHTML=c?`<span class="num"><a href="/prs#${c.pr}">#${c.pr}</a></span><span class="title">${esc(c.title.replace(/^#?\d+:\s*/,''))}</span><span class="facts">head ${esc(c.head)} · started ${esc(c.started)} · ${c.ui?'UI PR, stops for your review':'no UI, merges after Audit and CI'} · <span title="${esc((c.tok_runs||[]).map(r=>r.ts+' '+r.role+' '+r.model+' '+(r.tok==null?'no count':tk(r.tok)+us(r.usd))).join('\n'))}">${tk(c.tok)} tokens so far${us(c.usd)}</span></span>`:`<span class="title">No PR running</span>`;

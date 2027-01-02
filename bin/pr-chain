@@ -75,7 +75,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]          # the pr-chain-kit repo root
 sys.path.insert(0, str(ROOT / "chain"))
-from screenshot_quality import describe_problems, screenshot_problems  # noqa: E402
+from screenshot_quality import describe_problems, one_minute_load_per_core, screenshot_problems  # noqa: E402
 import config  # noqa: E402
 import github  # every gh process starts in github.run (#353)
 import doctor_report  # noqa: E402  shared report age and refresh status
@@ -1317,7 +1317,9 @@ def die(pr, status, why):
         return status
     sp = state_path(pr)
     cur = json.loads(sp.read_text()) if sp.exists() else {}
-    key = "land_tries" if status == "LAND-STOPPED" else "retries" if status in RETRYABLE else None
+    busy_ui_wait = status == "UI-NO-VERDICT" and (why or "").lower().startswith("computer busy:")
+    key = ("land_tries" if status == "LAND-STOPPED" else
+           "retries" if status in RETRYABLE and not busy_ui_wait else None)
     extra = {}
     h = cur.get("head") or ""
     if key == "retries" and status in TRANSIENT_STATES and LIMIT_WHY.search(why or ""):  # the account's budget, not the PR: no retry until LIMIT_CAP at this head
@@ -3839,6 +3841,79 @@ def parse_verdict(path):
     first = path.read_text().strip().splitlines()[:1]
     w = (first[0].strip().strip("`*# ").upper() if first else "")
     return w if w in ("PASS", "FAIL") else None  # NOT-SHOWN is no answer since 11-16: the reviewer shoots it or FAILs
+
+
+def busy_screenshot_timeout_load(shots, limit):
+    """Return the highest over-limit load when every recorded screenshot attempt timed out and none produced a usable PNG."""
+    paths = sorted(Path(shots).glob("screenshot-attempt-*.json"))
+    if not paths:
+        return None
+    loads = []
+    for path in paths:
+        try:
+            attempt = json.loads(path.read_text(encoding="utf-8"))
+            load = attempt.get("load_per_core") if isinstance(attempt, dict) else None
+            completed = attempt.get("screenshots_completed") if isinstance(attempt, dict) else None
+            if (not isinstance(attempt, dict) or attempt.get("status") != "timeout"
+                    or type(load) not in (int, float) or not math.isfinite(load) or load <= limit
+                    or type(completed) is not int or completed != 0):
+                return None
+        except (OSError, ValueError, TypeError, OverflowError):
+            return None
+        loads.append(float(load))
+    problems = screenshot_problems(shots)
+    if any(path.name not in problems for path in Path(shots).glob("*.png")):
+        return None
+    return max(loads)
+
+
+def screenshot_only_failure(path):
+    """Recognize a FAIL that reports only that the screenshot could not be produced."""
+    try:
+        text = path.read_text(encoding="utf-8").lower()
+    except OSError:
+        return False
+    findings_header = re.search(r"(?im)^\s*findings:\s*", text)
+    if findings_header:
+        findings = re.split(r"(?im)^\s*(?:earlier findings|follow-up|summary):", text[findings_header.end():], maxsplit=1)[0]
+        bullets = []
+        current = []
+        for line in findings.splitlines():
+            if line.lstrip().startswith("- "):
+                if current:
+                    bullets.append(" ".join(current))
+                current = [line.strip()]
+            elif line.strip():
+                if not current:
+                    return False
+                current.append(line.strip())
+        if current:
+            bullets.append(" ".join(current))
+        return bool(bullets) and all(
+            re.match(r"^-\s*p2\s+none:\s+the shot\s+-\s+cannot be produced\b", bullet)
+            and "timeout" in bullet
+            for bullet in bullets
+        )
+    summary_match = re.search(r"(?im)^\s*summary:\s*(.*)$", text)
+    summary = " ".join(summary_match.group(1).split()) if summary_match else ""
+    playwright_timeout = bool(re.fullmatch(
+        r"(?:browser automation failed:\s*)?(?:page\.[a-z][\w.]*:\s*)?"
+        r"(?:timeout\s+\d+(?:\.\d+)?\s*(?:ms|msec|seconds?|secs?)\s+exceeded|timed out)"
+        r"(?:[.;]\s*the page never loaded)?[.!]?",
+        summary,
+    ))
+    screenshot_unavailable = bool(re.fullmatch(
+        r"(?:the )?(?:shot|screenshot) (?:could not|cannot) be produced"
+        r"(?: because (?:(?:page\.[a-z][\w.]* )?timed out))?[.!]?"
+        r"|could not produce (?:the )?(?:shot|screenshot)[.!]?",
+        summary,
+    ))
+    return playwright_timeout or screenshot_unavailable
+
+
+def computer_busy_reason(load, limit, detail):
+    return (f"computer busy: {detail}; one-minute load per core was {load:.2f}, over limit {limit:g}; "
+            "the UI check will retry on a later pass")
 
 
 def audit_fail_from_last_message(outdir, pr, head, base, accepts_path=None):
@@ -7122,9 +7197,16 @@ def ui_review(pr, rnd, head, a, extra=None):
     if DRY:
         log(f"[dry] would run the UI review ({a.ui_model}) on {len(ui_files)} UI files at {head[:8]}")
         return "DRY", vp, head
+    load_limit = CFG.ui_load_per_core_limit
+    current_load = one_minute_load_per_core()
+    if current_load is not None and current_load > load_limit:
+        reason = computer_busy_reason(current_load, load_limit, "the screenshot check has not started")
+        d.mkdir(parents=True, exist_ok=True)
+        vp.write_text(f"NO-VERDICT\nhead {head}\n{reason}\n", encoding="utf-8")
+        return "COMPUTER-BUSY", vp, head
     if d.exists():
         retire_wt(d)
-        d.rename(d.with_name(d.name + f".old{int(time.time())}"))
+        d.rename(d.with_name(d.name + f".old{time.time_ns()}"))  # two checks can start within one second
     d.mkdir(parents=True)
     wt, shots, stack = wt_for(d), d / "shots", d / "stack"
     make_wt(wt, head)
@@ -7227,6 +7309,14 @@ def ui_review(pr, rnd, head, a, extra=None):
             or verdict == "FAIL" and ui_sandbox_blocked):
         ledger(pr=pr, stage="ui-verdict", round=rnd, head=head, verdict="STACK-BROKEN", model=a.ui_model, **res)
         return "STACK-DOWN", vp, head  # the chain's own stack is at fault: retry later, never a PR fixer, nothing posted
+    timed_out_load = busy_screenshot_timeout_load(shots, CFG.ui_load_per_core_limit)
+    if (timed_out_load is not None and (verdict in (None, "PASS")
+                                        or verdict == "FAIL" and screenshot_only_failure(vp))):
+        reason = computer_busy_reason(timed_out_load, CFG.ui_load_per_core_limit, "all screenshot attempts timed out")
+        vp.write_text(f"NO-VERDICT\nhead {head}\n{reason}\n", encoding="utf-8")
+        ledger(pr=pr, stage="ui-verdict", round=rnd, head=head, verdict="NO-VERDICT", model=a.ui_model,
+               computer_busy=True, load_per_core=timed_out_load, load_limit=CFG.ui_load_per_core_limit, **res)
+        return "COMPUTER-BUSY", vp, head
     if screenshot_failure:
         ledger(pr=pr, stage="ui-verdict", round=rnd, head=head, verdict="NO-VERDICT", model=a.ui_model,
                unacceptable_screenshots=describe_problems(screenshot_failure), **res)

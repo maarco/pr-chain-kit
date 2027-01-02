@@ -22,6 +22,7 @@ source = pathlib.Path(__file__).resolve().parents[2] / "bin/pr-chain"
 loader = importlib.machinery.SourceFileLoader("prchain_readonly", str(source))
 pc = importlib.util.module_from_spec(importlib.util.spec_from_loader("prchain_readonly", loader))
 loader.exec_module(pc)
+pc.one_minute_load_per_core = lambda: 0.0
 
 fails = []
 

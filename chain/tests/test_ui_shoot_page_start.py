@@ -97,10 +97,12 @@ class Playwright:
 
 sync_api = types.ModuleType("playwright.sync_api")
 sync_api.sync_playwright = Playwright
+sync_api.TimeoutError = TimeoutError
 playwright = types.ModuleType("playwright")
 playwright.sync_api = sync_api
 sys.modules.update({"playwright": playwright, "playwright.sync_api": sync_api})
 quality = types.ModuleType("screenshot_quality")
+quality.one_minute_load_per_core = lambda: 0.0
 quality.screenshot_color_count = lambda _path: 1
 sys.modules["screenshot_quality"] = quality
 

@@ -17,6 +17,7 @@ import fcntl
 import json
 import ipaddress
 import logging
+import math
 import os
 import re
 import secrets
@@ -288,6 +289,14 @@ class Cfg:
         self.ui_enabled = ui.get("enabled", True)
         if not isinstance(self.ui_enabled, bool):
             raise SystemExit("settings [ui] enabled must be a boolean")
+        load_limit = ui.get("load_per_core_limit", 3)
+        try:
+            valid_load_limit = type(load_limit) in (int, float) and math.isfinite(load_limit) and load_limit > 0
+        except OverflowError:
+            valid_load_limit = False
+        if not valid_load_limit:
+            raise SystemExit("settings [ui] load_per_core_limit must be a finite positive number")
+        self.ui_load_per_core_limit = float(load_limit)
         self.ui_paths_re = ui.get("paths_regex", r"(\.tsx$|\.css$|\.html$)")
         self.ui_proof_re = ui.get("proof_regex", r"frontend/tests/.+\.mjs$")
         self.ui_frontend_dir = ui.get("frontend_dir", "")

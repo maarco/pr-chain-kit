@@ -5,14 +5,17 @@ scroll): the page object is `pg`.
 Writes <slug>-<size>-<theme>.png and overflow.json ({"<slug>-<size>-<theme>": true when the page scrolls sideways})."""
 import argparse
 import json
+import os
 import re
 import sys
+import uuid
 from pathlib import Path
 from urllib.parse import urlsplit
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+from playwright.sync_api import TimeoutError as PlaywrightTimeout
 from playwright.sync_api import sync_playwright
-from screenshot_quality import screenshot_color_count
+from screenshot_quality import one_minute_load_per_core, screenshot_color_count
 
 SIZES = {"desktop": (1440, 900), "tablet": (820, 1180), "phone": (390, 844)}
 
@@ -23,6 +26,31 @@ ap.add_argument("--out", required=True)
 a = ap.parse_args()
 out = Path(a.out)
 out.mkdir(parents=True, exist_ok=True)
+attempt_path = out / f"screenshot-attempt-{os.getpid()}-{uuid.uuid4().hex}.json"
+attempt_info = {"status": "running", "operation": "", "load_per_core": None, "screenshots_completed": 0}
+
+
+def save_attempt(status, operation="", load=None):
+    attempt_info.update(status=status, operation=operation, load_per_core=load)
+    attempt_path.write_text(json.dumps(attempt_info), encoding="utf-8")
+
+
+def page_call(operation, function, *args, **kwargs):
+    try:
+        result = function(*args, **kwargs)
+        if operation == "screenshot":
+            attempt_info["screenshots_completed"] += 1
+            save_attempt("running", operation)
+        return result
+    except PlaywrightTimeout:
+        save_attempt("timeout", operation, one_minute_load_per_core())
+        raise
+    except Exception:
+        save_attempt("failed", operation)
+        raise
+
+
+save_attempt("running")
 overflow = {}
 retried = []
 blank = []
@@ -69,21 +97,25 @@ with sync_playwright() as p:
                 pg.on("response", response_received)
                 pg.on("requestfailed", request_failed)
                 pg.on("pageerror", page_error)
-                pg.goto(a.url + route, wait_until="load")
-                pg.wait_for_timeout(1500)
-                pg.evaluate(f"document.documentElement.classList.toggle('dark', {str(theme == 'dark').lower()})")
-                pg.wait_for_timeout(300)
+                page_call("goto", pg.goto, a.url + route, wait_until="load")
+                page_call("wait", pg.wait_for_timeout, 1500)
+                page_call("evaluate", pg.evaluate,
+                          f"document.documentElement.classList.toggle('dark', {str(theme == 'dark').lower()})")
+                page_call("wait", pg.wait_for_timeout, 300)
                 key = f"{slug}-{size}-{theme}"
                 for attempt in range(2):
                     if attempt:
                         retried.append(key)
-                        pg.reload(wait_until="load")
-                        pg.wait_for_timeout(1500)
-                        pg.evaluate(f"document.documentElement.classList.toggle('dark', {str(theme == 'dark').lower()})")
-                        pg.wait_for_timeout(300)
-                    overflow[key] = pg.evaluate("document.documentElement.scrollWidth > window.innerWidth")
+                        page_call("reload", pg.reload, wait_until="load")
+                        page_call("wait", pg.wait_for_timeout, 1500)
+                        page_call("evaluate", pg.evaluate,
+                                  f"document.documentElement.classList.toggle('dark', {str(theme == 'dark').lower()})")
+                        page_call("wait", pg.wait_for_timeout, 300)
+                    overflow[key] = page_call(
+                        "evaluate", pg.evaluate, "document.documentElement.scrollWidth > window.innerWidth"
+                    )
                     image = out / f"{key}.png"
-                    pg.screenshot(path=str(image), animations="disabled")
+                    page_call("screenshot", pg.screenshot, path=str(image), animations="disabled")
                     count = screenshot_color_count(image)
                     if count is not None and count >= 5:  # None: a PNG this reader cannot decode is re-shot like a blank one
                         break
@@ -111,6 +143,7 @@ if retried:
 print(json.dumps({"shots": len(overflow), "overflowing": [k for k, v in overflow.items() if v],
                   "retried": retried, "blank": blank, "unchecked": unchecked,
                   "blank_reasons": blank_reasons}))
+save_attempt("completed")
 if blank or unchecked:
     reported_blank = [f"{key} ({blank_reasons[key]})" if key in blank_reasons else key for key in blank]
     raise SystemExit("; ".join(part for part in (

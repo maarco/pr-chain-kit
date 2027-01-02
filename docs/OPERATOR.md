@@ -128,7 +128,10 @@ budgets, or approve merges, and a cross-repository audit log, are future work.
    the screenshots are posted on the PR and it waits for a person (`AWAIT-HUMAN`). The comment lists the image count and widths from the PNG headers and shows any `Not shot:` states as `Not shown:` below the images. A retry at the same
    head keeps the existing gate comment if it still exists; a deleted comment is replaced. A GitHub rate-limit
    error during `resume` leaves the waiting state in place for the next pass. Comments, reviews and inline
-   comments containing `<!-- agent-note -->` are ignored as agent notes. If a fixer disputes human feedback
+   comments containing `<!-- agent-note -->` are ignored as agent notes. Before starting the screenshot check, the controller
+   waits when one-minute host load per core exceeds `[ui] load_per_core_limit`, releases the PR slot and retries later.
+   Screenshot timeouts recorded above that limit end as `UI-NO-VERDICT` with a computer-busy reason and do not start a fixer;
+   actual UI findings remain `FAIL`. The board shows the count of these busy waits. If a fixer disputes human feedback
    without a commit, the PR returns to `AWAIT-HUMAN`; the disputed comments are not sent again, while new
    feedback and approval can still proceed.
    The kit's `pr-chain.toml` uses `examples/kit_ui_stack.py`: it starts this checkout's Board against a
@@ -532,6 +535,7 @@ is missing from this page or the README.
 | `[changelog]` | `forbidden` | `[]` | files no fixer or builder may edit (for example `CHANGELOG.md`) |
 | | `fragment_dir` | `""` | a PR that closes an issue must add `<fragment_dir>/<issue>.<section>.md`; empty = no fragment required |
 | `[ui]` | `enabled` | `true` | TOML boolean; `false` turns UI review off, and non-booleans are rejected |
+| | `load_per_core_limit` | `3` | positive finite number; screenshot review waits when one-minute host load per core exceeds it |
 | | `paths_regex` | `(\.tsx$\|\.css$\|\.html$)` | a diff touching these paths needs a UI review |
 | | `proof_regex` | `frontend/tests/.+\.mjs$` | browser-proof test files the UI reviewer is told to run |
 | | `frontend_dir` | `""` | the frontend folder; its `node_modules` is linked from the main checkout |

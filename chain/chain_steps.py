@@ -588,6 +588,16 @@ def agent_audit(ctx, args):
 
 
 # ---------------------------------------------------------------- UI PRs
+def _busy_ui_reason(verdict_path):
+    try:
+        for line in Path(verdict_path).read_text(encoding="utf-8").splitlines():
+            if line.lower().startswith("computer busy:"):
+                return line
+    except OSError:
+        pass
+    return "computer busy: screenshot checks will retry on a later pass"
+
+
 def ui_needed(ctx, args):
     if not ctx.need_ui:
         return "no"
@@ -624,6 +634,9 @@ def agent_ui_review(ctx, args):
         return ctx.uv.lower()
     if ctx.uv == "FETCH-FAILED":
         return _fetch_failed(ctx, ctx.head, f"the remote fetch of {ctx.head[:8]} failed before the UI review")
+    if ctx.uv == "COMPUTER-BUSY":
+        ctx.why = _busy_ui_reason(ctx.uvp)
+        return "no_verdict"
     ctx.why = f"UI review gave {ctx.uv}; see {ctx.uvp}"
     return "stack_down" if ctx.uv == "STACK-DOWN" else "no_verdict"
 
@@ -880,6 +893,9 @@ def agent_ui_final(ctx, args):
     pc.ledger(pr=pr, stage="ui-review", n="final", verdict=uv, head=uhead, model=ctx.a.ui_model)
     if uv == "FETCH-FAILED":
         return _fetch_failed(ctx, ctx.head, f"the remote fetch of {ctx.head[:8]} failed before the final UI review")
+    if uv == "COMPUTER-BUSY":
+        ctx.why = _busy_ui_reason(uvp)
+        return "no_verdict"
     if uv != "PASS":
         if uv == "FAIL":  # the next run's fixer takes these UI findings before any review (#1012)
             pc.set_state(pr, ui_seed=str(uvp), head=uhead or ctx.head)
