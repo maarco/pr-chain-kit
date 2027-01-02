@@ -96,6 +96,13 @@ class CancelledStep(unittest.TestCase):
         self.run_step(step_run("Tests"),
                       "import os, time\nopen({pid!r}, 'w').write(str(os.getpid()))\ntime.sleep(120)\n")
 
+    def test_cancelled_tests_step_stops_descendant_in_own_session(self):
+        self.run_step(step_run("Tests"),
+                      "import subprocess, sys, time\n"
+                      "child = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(120)'], start_new_session=True)\n"
+                      "open({pid!r}, 'w').write(str(child.pid))\n"
+                      "time.sleep(120)\n")
+
     def test_step_exit_code_is_kept(self):
         for code in (0, 3):
             with self.subTest(code=code), tempfile.TemporaryDirectory() as tmp:
