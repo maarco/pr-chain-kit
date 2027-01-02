@@ -363,6 +363,42 @@ def _del_nested(mapping: dict, dotted_key: str) -> None:
         cur.pop(parts[-1], None)
 
 
+def _toml_value_end(text: str, i: int) -> int:
+    """Scan from just after '=' to the first comment or line break outside the value."""
+    quote = None
+    brackets = 0
+    while i < len(text):
+        if quote:
+            if quote.startswith('"') and text[i] == "\\":
+                i += 2
+                continue
+            if text.startswith(quote, i):
+                i += len(quote)
+                if len(quote) == 3:
+                    while i < len(text) and text[i] == quote[0]:
+                        i += 1
+                quote = None
+                continue
+        elif text[i] in "\"'":
+            quote = text[i] * (3 if text.startswith(text[i] * 3, i) else 1)
+            i += len(quote)
+            continue
+        elif text[i] in "[{":
+            brackets += 1
+        elif text[i] in "]}" and brackets:
+            brackets -= 1
+        elif text[i] == "#":
+            if not brackets:
+                break
+            while i < len(text) and text[i] not in "\r\n":
+                i += 1
+            continue
+        elif text[i] in "\r\n" and not brackets:
+            break
+        i += 1
+    return i
+
+
 def edit_toml_text(
     original: str,
     *,
@@ -393,9 +429,14 @@ def edit_toml_text(
             continue
         start, end = span
         block = updated[start:end]
-        key_re = re.compile(rf"(?m)^[ \t]*(?:{re.escape(key)}|\"{re.escape(key)}\"|'{re.escape(key)}')[ \t]*=[^\n]*\r?\n?")
-        block = key_re.sub("", block, count=1)
-        updated = updated[:start] + block + updated[end:]
+        key_re = re.compile(rf"(?m)^[ \t]*(?:{re.escape(key)}|\"{re.escape(key)}\"|'{re.escape(key)}')[ \t]*=")
+        match = key_re.search(block)
+        if match:
+            # A line in a multiline value can look like the next table header.
+            value_end = _toml_value_end(updated, start + match.end())
+            newline = updated.find("\n", value_end)
+            after = len(updated) if newline == -1 else newline + 1
+            updated = updated[:start + match.start()] + updated[after:]
 
     for dkey, val in set_values.items():
         section, key = _split_key(dkey)
@@ -407,52 +448,11 @@ def edit_toml_text(
             key_re = re.compile(rf"(?m)^([ \t]*)(?:{re.escape(key)}|\"{re.escape(key)}\"|'{re.escape(key)}')[ \t]*=([^\r\n]*)")
             match = key_re.search(block)
             if match:
-                value_start = match.start(2)
-                i = value_start
-                quote = None
-                brackets = 0
-                comment_start = None
-                while i < len(block):
-                    if quote:
-                        if quote.startswith('"') and block[i] == "\\":
-                            i += 2
-                            continue
-                        if block.startswith(quote, i):
-                            i += len(quote)
-                            if len(quote) == 3:
-                                while i < len(block) and block[i] == quote[0]:
-                                    i += 1
-                            quote = None
-                            continue
-                    elif block[i] in "\"'":
-                        quote = block[i] * (3 if block.startswith(block[i] * 3, i) else 1)
-                        i += len(quote)
-                        continue
-                    elif block[i] in "[{":
-                        brackets += 1
-                    elif block[i] in "]}" and brackets:
-                        brackets -= 1
-                    elif block[i] == "#":
-                        if not brackets:
-                            comment_start = i
-                            while comment_start > match.start(2) and block[comment_start - 1] in " \t":
-                                comment_start -= 1
-                            break
-                        while i < len(block) and block[i] not in "\r\n":
-                            i += 1
-                        continue
-                    elif block[i] in "\r\n" and not brackets:
-                        break
-                    i += 1
-
-                if comment_start is not None:
-                    block = (
-                        block[:match.start()]
-                        + f"{match.group(1)}{formatted}{block[comment_start:i]}"
-                        + block[i:]
-                    )
-                else:
-                    block = block[:match.start()] + f"{match.group(1)}{formatted}" + block[i:]
+                value_end = _toml_value_end(block, match.start(2))
+                if block.startswith("#", value_end):
+                    while value_end > match.start(2) and block[value_end - 1] in " \t":
+                        value_end -= 1
+                block = block[:match.start()] + f"{match.group(1)}{formatted}" + block[value_end:]
             else:
                 suffix = "" if block.endswith("\n") or not block else "\n"
                 if block.strip():
