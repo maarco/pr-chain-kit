@@ -502,6 +502,8 @@
     "fail": "RESTING",
     "behind": "MAIN-MOVING",
     "no_verdict": "NO-VERDICT",
+    "red": "CI-RED",
+    "timeout": "CI-TIMEOUT",
     "fetch_failed": "FETCH-FAILED"
    }
   },

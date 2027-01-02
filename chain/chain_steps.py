@@ -803,6 +803,13 @@ def land_try(ctx, args):
 
 def agent_land_cover(ctx, args):
     pc, pr, tries = ctx.pc, ctx.pr, ctx.counts["land_laps"]
+    if not pc.main_only_move(ctx.head, ctx.cur):  # a landing fix: the audit judges its required checks, so they end first (#1302)
+        ci = pc.wait_ci(pr, ctx.cur)
+        pc.log(f"#{pr} CI before the audit of {ctx.cur[:8]}: {ci}")
+        if ci not in ("GREEN", "HEAD-MOVED"):  # moved again: the audit takes the newest head itself
+            pc.set_state(pr, head=ctx.cur)
+            ctx.why = f"required checks before the audit of {ctx.cur[:8]}: {ci}"
+            return "timeout" if ci == "TIMEOUT" else "red"
     g, gp, covered, how = pc.cover_moved_head(pr, ctx.a, ctx.head, f"land{tries}", ctx.first_head)
     if g == "FETCH-FAILED":
         return _fetch_failed(ctx, ctx.cur, f"the remote fetch of {ctx.cur[:8]} failed before the addendum")
