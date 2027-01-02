@@ -153,6 +153,17 @@ class CouldNotRun(unittest.TestCase):
                   "Result: not reproduced\n\n## Not done\nnone\n\nBLOCKED cannot reproduce")
         self.assertEqual(len(self.build(report)[1]), 1)
 
+    def test_unrelated_report_text_cannot_override_the_close_receipt(self):
+        reports = (
+            ("## Evidence\nThe service could not be started; Save was not pressed.\n\n"
+             + TRIED + "BLOCKED cannot reproduce"),
+            (TRIED + "## Evidence\nThe service could not be started; Save was not pressed.\n\n"
+             "BLOCKED cannot reproduce"),
+        )
+        for report in reports:
+            with self.subTest(report=report):
+                self.assertEqual(self.build(report)[1], [])
+
     def test_structured_results_cannot_contradict_the_action_or_target(self):
         cases = (
             (("## Checks run\nAttempt: Step 1 | Ran: yes | Action: Press Save at 390px | "
