@@ -1,0 +1,86 @@
+"""What pr-chain itself writes on an issue does not make its pre-build review old (#1307)."""
+import fixture_config  # noqa: I001
+import importlib.machinery
+import importlib.util
+import json
+import os
+import shutil
+import tempfile
+import unittest
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
+
+ROOT = Path(__file__).resolve().parents[2]
+os.environ["PR_CHAIN_CONFIG"] = fixture_config.path()
+loader = importlib.machinery.SourceFileLoader("own_comments", str(ROOT / "bin/pr-chain"))
+pc = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
+loader.exec_module(pc)
+
+HEARTBEAT = ("worker heartbeat 2 on issue #34\n\nEnvironment `e1` · run `r1`\n\n<!-- pr-chain-event:" + "a" * 64 + " -->")
+
+
+class OwnComments(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.root, self.writes = Path(folder.name), []
+
+    def review(self, outcome, change):
+        """The route of one review while `change` happens to the issue on GitHub."""
+        issue = {"number": 34, "title": "Title", "body": "Text", "state": "OPEN", "updatedAt": "before",
+                 "labels": [{"name": "bug"}, {"name": "pr-chain/claim"}], "comments": [{"body": "First."}]}
+        decision = {"outcome": outcome, "explanation": "Read it.", "evidence": [{"reference": "x.py", "finding": "Seen."}],
+                    "unverified": [], "related_issue": None, "related_pr": None, "comment": "Text."}
+
+        def github(*args):
+            if args[:2] != ("issue", "view"):
+                return [[]]
+            asked = args[args.index("--json") + 1].split(",")
+            return json.loads(json.dumps({key: issue[key] for key in asked}))  # only what was asked for, like gh
+
+        def agent(_role, _model, _brief, _cwd, out, _issue):
+            (out / "decision.json").write_text(json.dumps(decision))
+            change(issue)
+            issue["updatedAt"] = "after"
+            return {"rc": 0}
+
+        def command(*args, **_more):
+            if args[0] == "gh":
+                self.writes.append(args[2])
+            return SimpleNamespace(returncode=0, stdout="base\trefs/heads/main\n", stderr="")
+
+        with patch.multiple(
+            pc, gh_json=github, sh=command, run_agent=agent, CHECKOUT=self.root, WORK=self.root,
+            WT_ROOT=self.root / "wt", STOPFILE=self.root / "STOP", NO_BUILD=self.root / "NO-BUILD",
+            make_wt=lambda path, *_args, **_kwargs: path.mkdir(parents=True),
+            drop_wt=lambda path, *_args, **_kwargs: shutil.rmtree(path, ignore_errors=True),
+        ), patch.object(pc.config, "prompt_file", return_value=ROOT / "chain/prompts/issue-preflight.md"):
+            return pc.preflight_issue(34, SimpleNamespace(review_model="fixture"), self.root, "base")
+
+    def test_its_own_comment_and_label_do_not_throw_the_answer_away(self):
+        def heartbeat(issue):
+            issue["comments"].append({"body": HEARTBEAT})
+            issue["labels"][1]["name"] = "pr-chain/build"
+
+        self.assertEqual(self.review("BUILD", heartbeat), "build")
+        self.assertEqual(self.review("CLOSE_FIXED", heartbeat), "closed")
+
+    def test_a_change_by_somebody_else_still_asks_for_a_new_review(self):
+        changes = {
+            "title": lambda issue: issue.update(title="Other"),
+            "text": lambda issue: issue.update(body="Other"),
+            "label": lambda issue: issue["labels"].append({"name": "status/blocked"}),
+            "comment": lambda issue: issue["comments"].append({"body": "Please wait."}),
+            "edited comment": lambda issue: issue["comments"][0].update(body="Second."),
+            "agent note": lambda issue: issue["comments"].append({"body": "<!-- agent-note -->\nNew facts."}),
+        }
+        for name, change in changes.items():
+            for outcome in ("BUILD", "CLOSE_FIXED"):
+                with self.subTest(name, outcome=outcome):
+                    self.assertEqual(self.review(outcome, change), "retry")
+        self.assertEqual(self.writes, [])
+
+
+if __name__ == "__main__":
+    unittest.main()
