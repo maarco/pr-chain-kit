@@ -96,15 +96,22 @@ class CiStatusOutcomes(unittest.TestCase):
                 "headRefOid": "head", "statusCheckRollup": rollup}):
             self.assertFalse(pc.ci_pending(7, "head"))
 
-    def test_ci_pending_holds_missing_pending_ambiguous_and_moved_heads(self):
-        for head, rollup in (("head", [check("optional", "SUCCESS")]),
-                             ("head", [check("required-a", None, state="IN_PROGRESS")]),
-                             ("head", [check("required-a", "SUCCESS", started="2026-12-01T00:00:00Z"),
-                                        check("required-a", None, state="QUEUED")]),
-                             ("new-head", [check("required-a", "SUCCESS"), check("required-b", "SUCCESS")])):
+    def test_ci_pending_releases_absent_checks_after_other_checks_end(self):
+        for head, rollup, pending in (("head", [check("optional", "SUCCESS")], False),
+                                      ("head", [check("required-a", None, state="IN_PROGRESS")], True),
+                                      ("head", [check("required-a", "SUCCESS", started="2026-12-01T00:00:00Z"),
+                                                 check("required-a", None, state="QUEUED")], True),
+                                      ("new-head", [check("required-a", "SUCCESS"), check("required-b", "SUCCESS")], True)):
             with self.subTest(head=head, rollup=rollup), patch.object(pc, "DRY", False), \
                     patch.object(pc, "pr_checks", return_value={"headRefOid": head, "statusCheckRollup": rollup}):
-                self.assertTrue(pc.ci_pending(7, "head"))
+                self.assertEqual(pc.ci_pending(7, "head"), pending)
+
+    def test_landing_status_waits_for_the_one_time_cancelled_check_rerun(self):
+        rollup = [check("required-a", "CANCELLED")]
+        with patch.object(pc.kit, "CHECKS", ("required-a",)), patch.object(pc, "DRY", False), \
+                patch.object(pc, "pr_checks", return_value={"headRefOid": "head", "statusCheckRollup": rollup}), \
+                patch.object(pc, "rerun_cancelled", return_value=True):
+            self.assertEqual(pc.ci_landing_status(7, "head"), ("pending", ["required-a"]))
 
     def test_ci_red_uses_newest_configured_failure_and_excludes_cancellation(self):
         with patch.object(pc, "DRY", False), patch.object(pc, "later_owned", return_value=False):
