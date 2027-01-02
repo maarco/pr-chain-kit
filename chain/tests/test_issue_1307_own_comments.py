@@ -74,6 +74,8 @@ class OwnComments(unittest.TestCase):
             "comment": lambda issue: issue["comments"].append({"body": "Please wait."}),
             "comment quoting chain marker": lambda issue: issue["comments"].append(
                 {"body": "A human quoted <!-- pr-chain: in a note."}),
+            "comment starting with chain marker": lambda issue: issue["comments"].append(
+                {"body": "<!-- pr-chain: human reply -->Please pause the build."}),
             "edited comment": lambda issue: issue["comments"][0].update(body="Second."),
             "agent note": lambda issue: issue["comments"].append({"body": "<!-- agent-note -->\nNew facts."}),
         }
@@ -82,6 +84,16 @@ class OwnComments(unittest.TestCase):
                 with self.subTest(name, outcome=outcome):
                     self.assertEqual(self.review(outcome, change), "retry")
         self.assertEqual(self.writes, [])
+
+    def test_the_chain_issue_handoff_comment_is_still_ignored(self):
+        body = ("<!-- pr-chain:issue-handoff -->\n"
+                "**`pr-chain` stopped on this issue (`BLOCKED`)**\n\n"
+                "- **Actor:** `pr-chain` issue builder (`BLOCKED`)\n"
+                "- **Status change:** `BUILD-FAILED` -> `BLOCKED`\n"
+                "- **Why:** waiting for a fix\n"
+                "- **Next step:** retry\n")
+
+        self.assertTrue(pc.chain_wrote(body))
 
 
 if __name__ == "__main__":
