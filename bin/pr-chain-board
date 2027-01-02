@@ -2030,7 +2030,7 @@ def pr_list(which, fresh=False):
                         state=r["state"], merge=r.get("mergeStateStatus") or "", review=r.get("reviewDecision") or "",
                         labels=[x["name"] for x in r.get("labels") or []], at=r.get("mergedAt") or r.get("closedAt") or r["updatedAt"],
                         add=r["additions"], rem=r["deletions"], files=r["changedFiles"], ok=c["ok"], fail=c["fail"], wait=c["wait"],
-                        chain=st.get("status", ""), chain_why=st.get("why", ""), chain_head=st.get("head", ""), head=r.get("headRefOid", ""), batch=st.get("batch"), ui=pick.get(n, {}).get("ui"), owner=pick.get(n, {}).get("owner", ""), tok=ptok.get(n, 0),
+                        chain=st.get("status", ""), chain_why=st.get("why", ""), chain_gate_kind=st.get("gate_kind", ""), chain_dep_reason=st.get("dep_reason", ""), chain_head=st.get("head", ""), head=r.get("headRefOid", ""), batch=st.get("batch"), ui=pick.get(n, {}).get("ui"), owner=pick.get(n, {}).get("owner", ""), tok=ptok.get(n, 0),
                         usd=pusd.get(n, 0), lock=lock_info(n), control=control_view(n)))
     out.sort(key=lambda x: x["at"], reverse=True)
     return dict(state=which, prs=out, age=int(time.time() - gh_cache["list:" + which][0]),
