@@ -109,8 +109,9 @@ budgets, or approve merges, and a cross-repository audit log, are future work.
    test failure, or the same platform job is still red after the fixer pushes, it stops as `NEEDS-PERSON`.
    If a failed job ran on the host platform, including when a run-level URL
    makes its relationship to the required check ambiguous, the normal red-CI path applies. When every
-   failing test also failed in the base's recent CI runs, the script reruns the failed jobs once instead
-   of calling a fixer (`main_flake_rerun`). Missing or pending required checks keep the PR in `WAITING-CI`;
+   failing test also failed in any attempt of the base's recent CI runs, the script reruns the failed jobs once instead
+   of calling a fixer (`main_flake_rerun`). It reads test names from an aggregate check's workflow run when the check log
+   has none, and recognizes browser-check failure lines. Missing or pending required checks keep the PR in `WAITING-CI`;
    after `ci_wait_max_minutes` the reason asks an operator to inspect CI and frees the focus slot for other work.
    Resume keeps checking without launching a fixer merely because time passed.
 2. REVIEW (read-only, clean copy at the exact head). Its brief includes the configured required checks and the CI results and run IDs reported for that head. Writes `verdict.md`; line 1 is `PASS` or `FAIL`.
