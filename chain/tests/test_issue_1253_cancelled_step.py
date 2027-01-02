@@ -8,7 +8,9 @@ import os
 import re
 import shlex
 import signal
+import shutil
 import subprocess
+import sys
 import tempfile
 import textwrap
 import time
@@ -102,6 +104,62 @@ class CancelledStep(unittest.TestCase):
                       "child = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(120)'], start_new_session=True)\n"
                       "open({pid!r}, 'w').write(str(child.pid))\n"
                       "time.sleep(120)\n")
+
+    def test_cancelled_tests_step_stops_descendant_spawned_during_process_scan(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            work = Path(tmp)
+            bindir = work / "bin"
+            bindir.mkdir()
+            snapshot = work / "snapshot"
+            trigger = work / "trigger"
+            ready = work / "ready"
+            pidfile = work / "pid"
+            real = {name: shutil.which(name) for name in ("awk", "touch", "sleep", "cat")}
+            self.assertTrue(all(real.values()), "the process-scan stand-ins need standard shell tools")
+            fake_awk = bindir / "awk"
+            fake_awk.write_text(
+                "#!/bin/sh\n"
+                f"{real['awk']} \"$@\" > {shlex.quote(str(snapshot))}\n"
+                f"{real['touch']} {shlex.quote(str(trigger))}\n"
+                f"{real['sleep']} 0.4\n"
+                f"{real['cat']} {shlex.quote(str(snapshot))}\n"
+            )
+            fake_awk.chmod(0o755)
+            step = work / "step.sh"
+            script = (
+                "import pathlib, subprocess, sys, time\n"
+                f"trigger = pathlib.Path({str(trigger)!r})\n"
+                f"ready = pathlib.Path({str(ready)!r})\n"
+                f"pidfile = pathlib.Path({str(pidfile)!r})\n"
+                "ready.touch()\n"
+                "while not trigger.exists(): time.sleep(0.005)\n"
+                "child = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'], "
+                "start_new_session=True)\n"
+                "pidfile.write_text(str(child.pid))\n"
+                "time.sleep(60)\n"
+            )
+            step.write_text(f"{shlex.quote(sys.executable)} -c {shlex.quote(script)}\n")
+            env = dict(os.environ, PATH=f"{bindir}:/usr/bin:/bin")
+            proc = subprocess.Popen(
+                ["/bin/bash", str(ROOT / ".github/run-step.sh"), str(step)],
+                cwd=ROOT,
+                env=env,
+                start_new_session=True,
+            )
+            child_pid = None
+            try:
+                self.assertTrue(until(lambda: ready.exists(), 5), "the stand-in test did not start")
+                proc.send_signal(signal.SIGTERM)
+                self.assertTrue(until(lambda: pidfile.exists(), 5), "the stand-in did not create its detached child")
+                child_pid = int(pidfile.read_text())
+                proc.wait(timeout=5)
+                self.assertTrue(until(lambda: not alive(child_pid), 2), "the detached child outlived cancellation")
+            finally:
+                if child_pid is not None and alive(child_pid):
+                    os.kill(child_pid, signal.SIGKILL)
+                if proc.poll() is None:
+                    proc.kill()
+                proc.wait()
 
     def test_step_exit_code_is_kept(self):
         for code in (0, 3):
