@@ -124,7 +124,7 @@ budgets, or approve merges, and a cross-repository audit log, are future work.
 5. UI PRs only (when `[ui] enabled`): a scratch app stack (the `[ui] stack_script`), then a vision review
    by a fresh agent whose brief carries a block about this one PR. Line 1 of `ui-verdict.md` is `PASS`,
    `FAIL` or `STACK-BROKEN`; `NOT-SHOWN` is treated as no verdict and retried. FAIL → UI fixer and only the vision review reruns (cap `max_ui`, 3). A fixer dispute triggers one same-head vision review with its evidence in the current run; a second dispute at that head rests. PASS →
-   blank, unreadable, or malformed screenshots (including PNGs with extra decompressed image data) are re-shot once; transparent grayscale samples do not count as visible colors. If any remain, UI review ends `UI-NO-VERDICT` and no human-gate comment is posted. Otherwise
+   blank, unreadable, or malformed screenshots (including PNGs with extra decompressed image data) are re-shot once; transparent grayscale samples do not count as visible colors. Remaining blank shots include failed or HTML script/style responses and the first page error when present, with guidance that the address may not exist and the screen can be reached by clicks in a copy of the screenshot script. If any remain, UI review ends `UI-NO-VERDICT` and no human-gate comment is posted. Otherwise
    the screenshots are posted on the PR and it waits for a person (`AWAIT-HUMAN`). The comment lists the image count and widths from the PNG headers and shows any `Not shot:` states as `Not shown:` below the images. A retry at the same
    head keeps the existing gate comment if it still exists; a deleted comment is replaced. A GitHub rate-limit
    error during `resume` leaves the waiting state in place for the next pass. Comments, reviews and inline
@@ -156,7 +156,8 @@ budgets, or approve merges, and a cross-repository audit log, are future work.
    When a required Actions check is red, the fixer receives failure lines and error annotations from failed jobs
    in its workflow run, including jobs behind an aggregate check. Job names identify the source of each line. If
    another job in that run is still open and `gh run view` cannot return the finished job's log, the chain reads
-   that job's Actions log directly; if neither path works, the findings name the log-read error.
+   that job's Actions log directly with escape sequences enabled, and strips terminal color codes before searching
+   or writing findings; if neither path works, the findings name the log-read error.
    If every failed required job carries GitHub's self-hosted runner lost communication annotation, the chain reruns
    the failed jobs once for that head and waits. A second lost-runner failure parks the PR with that reason; a readable
    test failure after the retry keeps the existing fixer route.
@@ -230,7 +231,7 @@ Batch landing supports GitHub SSH remotes with explicit ports, such as
 | `running` | a chain process owns it now | wait; read the newest round folder |
 | `STOPPED` | the chain stopped; `why` names the cause. A stop caused by the STOP file stays parked | remove `STOP` from the work folder and run `pr-chain run <n> --land` for a STOP-file stop; for another cause, follow `why` |
 | `READY` | review and audit passed, no `--land` | `pr-chain land <n> --land` |
-| `AWAIT-HUMAN` | UI screenshots or a dependency-update summary are on the PR | a person adds the human-approved label or comments; `pr-chain resume` then lands it or sends the comment to a fixer. If the PR head changes, the loop resumes review on the current head; `pick --all` shows the PR as eligible. On the board's Pull Requests page, View Screens / Approve Screens (UI) or Approve Update (major/protected dependency bump) adds the label for the audited head. The saved state, shared claim and closing run comment keep the reason from whichever gate stopped the run. |
+| `AWAIT-HUMAN` | UI screenshots or a dependency-update summary are on the PR | a person adds the human-approved label or comments; `pr-chain resume` then lands it or sends the comment to a fixer. If approval is withdrawn between the wake check and resume dispatch, the PR stays at this gate with its human-gate label. If the PR head changes, the loop resumes review on the current head; `pick --all` shows the PR as eligible. On the board's Pull Requests page, View Screens / Approve Screens (UI) or Approve Update (major/protected dependency bump) adds the label for the audited head. The saved state, shared claim and closing run comment keep the reason from whichever gate stopped the run. If a resume pass finds that the PR was merged or closed outside pr-chain, it removes the `pr-chain/*` stage label and `human-approved` even when no shared claim remains. |
 | `RESTING` | the models could not finish it at this head (round/audit cap, same findings twice, UI cap, a conflict) | nothing by hand; `why` in STATE.json names the reason. The automatic loop retries it after 1, 2, 4, then 8 hours, or as soon as the head changes. Each wake starts a fresh run while per-PR limits continue |
 | `MODEL-LIMIT` | the account behind one model command is out of usage; the pause applies to that command across PRs | no person action or retry is needed; `pr-chain status` and the board show when the pause began and the next check. The loop asks the command for one word every 10 minutes and resumes the same stage when it works. If the pause state is unreadable, agent starts stay blocked until `<work>/model-limits.json` is repaired |
 | `STUCK` | a reviewed head failed repeatedly with new findings in the same area; the chain filed a design issue and stopped. A redesign also stops here if closing the defect would cut a capability required by the linked issue. A new head gets a review before this limit applies | read `why` and the filed issue |
@@ -257,6 +258,8 @@ after the release PR merges or closes, or after 24 hours without an update. Rele
 When a `fix`, `ui_fix`, `land_fix` or `redesign` agent cannot start, the chain retries it (`machine_failure` to `RECOVERY-RETRY`). A `workflow.json` saved before that route existed still works: the chain adds the route when it loads the file and leaves the file as it is. Startup and `pr-chain-check-config` reject any other target.
 
 When a cached PR list does not show `chain/needs-person`, the picker checks the current label before releasing a parked PR. If that read fails, the PR stays parked until a later check succeeds.
+In shared mode, the park is stored on the shared claim as well, so a host without local PR state keeps the PR parked until a person releases it.
+The timeline's fractional timestamp is preserved, so a removal later in the same second as the park releases it.
 `pick --all` names the `chain/needs-person` label when it is still holding a parked PR.
 The chain leaves the PR's `chain/needs-person` label under a person's control. After a person removes it and the PR advances, the next stage also removes the stale copy from linked issues.
 
@@ -315,12 +318,20 @@ pr-chain simulate-spend 123 124 --build-model sonnet --review-model sonnet --fix
 pr-chain report --export csv   # project spend, effort and outcome export
 pr-chain report --export markdown
 pr-chain doctor               # stale state, stray labels, loop down, temp usage, a saved workflow that differs; writes doctor.json
+pr-chain doctor --read-only   # refresh the board's diagnostic snapshot without repairs or cleanup
 pr-chain permissions          # check the GitHub credential's permissions on the configured repo
 pr-chain clean 970            # remove leftover worktrees (never --force)
 pr-chain compare 74 --brief issue.md --command claude-sonnet-low --command claude-sonnet-medium --spend-limit 3
 pr-chain janitor              # preview cleanup of finished worktrees; --apply removes eligible worktrees
 pr-chain path                 # where the kit's own files live
 ```
+
+The loop refreshes the board's read-only diagnostic snapshot every five minutes. The Problems section shows its age,
+hides old waiting-for-person findings while the snapshot is stale, and reports when the last refresh failed. When the
+open-PR list is unavailable, recent waiting-for-person findings remain visible as unverified until a current list arrives.
+An unrepresentable saved refresh timestamp is ignored so it cannot prevent the snapshot from rendering.
+Running `pr-chain doctor` without `--read-only` keeps its existing state repair, label cleanup, notification, and
+worktree cleanup behavior.
 
 The Markdown export groups agent runs by model and role, converting non-string model and role values to text.
 
@@ -371,12 +382,14 @@ USD spend cap separately, including when Claude is invoked by an absolute path. 
 Codex cannot enforce a per-run spend cap. Each run starts
 from the current clean checkout on its own local branch. The command prints available
 cost and token usage, elapsed time and process outcome, then keeps the worktrees, logs and `results.json` for inspection.
-Malformed or non-object usage metrics are shown as unknown while the result summary is still saved.
+A cost is shown only when `total_cost_usd` is a JSON number; booleans and other types show as unknown. Malformed or
+non-object usage metrics are shown as unknown while the result summary is still saved.
 Test and review results say `not run` in this build slice. The command does not publish or merge branches; remove
 retained worktrees with `git worktree remove` and branches with `git branch -d` when finished.
 
 - `run <pr>` without `--land` stops at `READY`. `--dry-run` launches nothing.
 - The report excludes zero and negative ledger PR IDs from PR totals; those rows are counted as non-PR keys.
+- Merged PR wall minutes cover the first valid ledger timestamp through the merge, including waiting; Unix epoch timestamps are valid.
 - Compute estimates are opt-in. Set `[compute] enabled = true`, choose an `instance_type`, and set `storage_gb` in
   `pr-chain.toml`; edit `chain/compute-rates.json` with `hourly_usd` per instance type and
   `storage_usd_per_gb_hour`. The Spend page shows model and compute estimates separately. Missing or invalid prices

@@ -77,6 +77,7 @@ sys.path.insert(0, str(ROOT / "chain"))
 from screenshot_quality import describe_problems, screenshot_problems  # noqa: E402
 import config  # noqa: E402
 import github  # every gh process starts in github.run (#353)
+import doctor_report  # noqa: E402  shared report age and refresh status
 import compute  # noqa: E402
 import budgets  # noqa: E402
 import dependencies  # noqa: E402  dependency-bot PR workflow and unfixable metadata checks
@@ -687,8 +688,15 @@ def _shared_publish_gh(argv, *, env=None, cwd=None, timeout=300):
     failed = lambda why: _subprocess.CompletedProcess(argv, 75, "", why)
     owner = _shared_owner_context()
     batch = SHARED_BATCH_PUBLISHER
+    unclaimed_cleanup = None
     if owner is None and batch is None:
-        return failed("no verified shared resource owns this GitHub write")
+        from shared_publisher import _state_details
+        details = _state_details(argv, CFG.slug)
+        labels = details.get("remove") if details and details.get("action") == "labels" else None
+        if (not labels or details.get("add")
+                or any(label != HUMAN_LABEL and not label.startswith("pr-chain/") for label in labels)):
+            return failed("no verified shared resource owns this GitHub write")
+        unclaimed_cleanup = details
     target = _shared_gh_target(argv[1:])
     if target != CFG.slug.lower():
         return failed("shared GitHub write must explicitly target the configured repository")
@@ -697,7 +705,7 @@ def _shared_publish_gh(argv, *, env=None, cwd=None, timeout=300):
     if owner is not None and owner.kind in ("issue", "repository") and argv[1:3] in (
             ["pr", "create"], ["issue", "create"]) and NO_BUILD.exists():
         return failed("issue building was paused before publication")
-    publisher = batch if batch is not None else owner.publisher
+    publisher = batch if batch is not None else getattr(owner, "publisher", None)
     try:
         if owner is not None:
             if owner.supervisor is not None:
@@ -717,6 +725,10 @@ def _shared_publish_gh(argv, *, env=None, cwd=None, timeout=300):
         operation_id = _shared_effect_operation_id(owner, "github", argv) if owner else (
             "batch:" + hashlib.sha256((current_shared_operation_scope() + "\0" + json.dumps(list(map(str, argv)))).encode()).hexdigest())
         send = lambda call_argv=None: github.run((call_argv or argv)[1:], env=env, cwd=cwd, check=False, timeout=timeout)
+        if unclaimed_cleanup is not None:
+            if gh_client().pr(unclaimed_cleanup["number"], max_age=0)["state"] not in ("MERGED", "CLOSED"):
+                return failed("unclaimed label cleanup requires a closed pull request")
+            return send()
         if argv[1:3] == ["pr", "create"]:
             return create_pull_request(publisher, argv, send, operation_id=operation_id,
                                        app_slug=config.SHARED_CONFIG["github"].get("publisher_app_slug"), env=env)
@@ -946,7 +958,7 @@ def last_end(pr):
 def label_events(pr):
     """(event, epoch seconds) for each chain/needs-person event on one PR, oldest first, from the issue timeline (#640).
     Raises on any failure: a timeline that cannot be read is never a release."""
-    from datetime import datetime, timezone
+    from datetime import datetime
 
     r = sh("gh", "api", f"repos/{REPO}/issues/{pr}/events", "--paginate", "--jq",
            '.[] | select(.event == "labeled" or .event == "unlabeled") | [.event, .label.name, .created_at] | @tsv')
@@ -956,7 +968,7 @@ def label_events(pr):
     for line in r.stdout.splitlines():
         kind, name, created = line.split("\t")
         if name == NEEDS_PERSON_LABEL:
-            at = datetime.strptime(created, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc).timestamp()
+            at = datetime.fromisoformat(created.replace("Z", "+00:00")).timestamp()
             events.append((kind, at))
     return events
 
@@ -1213,6 +1225,90 @@ TRANSIENT_CAP = 10
 LIMIT_CAP = 50
 
 
+def _needs_person_generation(pr, why):
+    """Park a shared NEEDS-PERSON claim and return its generation when this run can own it."""
+    if type(pr) is not int or pr < 1 or not getattr(config, "SHARED_CONFIG", None):
+        return None
+    owner = current_shared_owner()
+    if owner is not None and getattr(owner, "kind", None) == "pr" and getattr(owner, "number", None) == pr:
+        try:
+            authority = owner.authority
+            generation = owner.generation
+            current = authority.read(owner.resource)
+            if current is None or current.record.generation != generation or current.record.run_id != owner.run_id:
+                return None
+            lifecycle = str(getattr(current.record.lifecycle, "value", current.record.lifecycle)).lower()
+            if lifecycle == "waiting" and current.record.wake_condition == "status:NEEDS-PERSON":
+                return generation
+            if lifecycle not in ("claimed", "working"):
+                return None
+            if owner.supervisor is not None:
+                owner.supervisor.release()
+            owner.stopped = True
+            parked = authority.park(
+                owner.resource,
+                generation,
+                owner.run_id,
+                reason=str(why or "NEEDS-PERSON"),
+                wake_condition="status:NEEDS-PERSON",
+                stage="needs_person",
+                wake_updated_at_utc_ms=int(time.time() * 1000),
+            )
+            owner.snapshot = parked
+            return parked.record.generation
+        except Exception as exc:  # noqa: BLE001 -- leave the engine's finalizer to retry a failed park
+            log(f"#{pr} shared NEEDS-PERSON claim could not be parked: {str(exc)[:160]}")
+            return None
+    batch = SHARED_BATCH_CONTEXT
+    if batch is not None and not batch.get("released"):
+        for number, _resource, snapshot in batch.get("members", ()):
+            if number == pr:
+                return getattr(getattr(snapshot, "record", None), "generation", None)
+    try:
+        from shared_authority import ResourceIdentity, ResourceKind
+        from shared_environments import installation_id
+
+        authority = _shared_batch_authority()
+        resource = ResourceIdentity(REPO, ResourceKind.PR, pr)
+        current = authority.read(resource)
+        if current is None:
+            return None
+        record = current.record
+        generation = getattr(record, "generation", None)
+        lifecycle = str(getattr(getattr(record, "lifecycle", None), "value", getattr(record, "lifecycle", ""))).lower()
+        wake = getattr(record, "wake_condition", None)
+        wake_at = getattr(record, "wake_updated_at_utc_ms", None)
+        if lifecycle not in ("released", "waiting"):
+            return None
+        environment_id = os.environ.get("PR_CHAIN_ENVIRONMENT_ID") or installation_id(WORK)
+        run_id = f"needs-person-{uuid.uuid4()}"
+        acquired = authority.acquire(
+            resource,
+            environment_id,
+            run_id,
+            expected_oid=current.oid,
+            allow_released=lifecycle == "released",
+            wake_condition_satisfied=lifecycle == "waiting",
+            owned_branch_ref=getattr(record, "owned_branch_ref", None),
+        )
+        wake_updated_at_utc_ms = int(time.time() * 1000)
+        if lifecycle == "waiting" and wake == "status:NEEDS-PERSON" and type(wake_at) is int and wake_at > 0:
+            wake_updated_at_utc_ms = max(wake_updated_at_utc_ms, (wake_at // 1000 + 1) * 1000)
+        parked = authority.park(
+            resource,
+            acquired.record.generation,
+            run_id,
+            reason=str(why or "NEEDS-PERSON"),
+            wake_condition="status:NEEDS-PERSON",
+            stage="needs_person",
+            wake_updated_at_utc_ms=wake_updated_at_utc_ms,
+        )
+        return parked.record.generation
+    except Exception as exc:  # noqa: BLE001 -- a shared park failure must be visible and cannot invent a generation
+        log(f"#{pr} shared NEEDS-PERSON claim could not be parked: {str(exc)[:160]}")
+        return None
+
+
 def die(pr, status, why):
     log(f"#{pr} {status}: {why}")
     if not pr:  # no PR to record on (None, or 0 from a bad argument) (a pick or resume that failed before it had one): the ledger keeps the row, no prs/None folder
@@ -1247,13 +1343,19 @@ def die(pr, status, why):
     if not DRY:
         # Publish the cap and its pending label intent in one atomic STATE write.
         extra["chain_label_pending"] = NEEDS_PERSON_LABEL if tried >= RETRY_CAP else ""
+    generation = _needs_person_generation(pr, why) if status == "NEEDS-PERSON" else None
+    if generation:
+        extra["shared_generation"] = generation
     set_state(pr, status=status, why=why, **extra)
     try:  # one visible chain/* label per parked state (flow.json end_states.*.label); every other end state clears it
         want = CHAIN_LABELS.get(status) or (NEEDS_PERSON_LABEL if tried >= RETRY_CAP else None)
         chain_label(pr, want)
     except (Exception, github.Limited) as e:  # noqa: BLE001 - a label must never change how a chain ended
         log(f"#{pr} label failed: {str(e)[:120]}")
-    ledger(pr=pr, stage="end", status=status, why=why)
+    end_row = {"pr": pr, "stage": "end", "status": status, "why": why}
+    if generation:
+        end_row["generation"] = generation
+    ledger(**end_row)
     release(pr)
     if status == "LAND-STOPPED" and not DRY:  # ready+approved+green = the merge bot merges it: a refused merge goes back to draft
         sh("gh", "pr", "ready", str(pr), "-R", REPO, "--undo")  # (#549 merged by itself after its merge was refused, 11-14)
@@ -3893,6 +3995,18 @@ def judged_by_current_rules(vp):
     return vp.stat().st_mtime >= max(f.stat().st_mtime for f in files)
 
 
+def judged_current_text(d, info):
+    """True unless the saved review snapshot shows another PR title or body than GitHub has now (#1288)."""
+    brief, body = d / "brief.md", d / "pr.md"
+    if not (brief.exists() and body.exists()):
+        return False  # a missing snapshot cannot prove that the saved FAIL judged current text
+    title = f"GitHub title (a separate field, not part of the body): {info['title']}\n"
+    try:
+        return title.encode() in brief.read_bytes() and body.read_bytes() == public_pr_body(info).encode()
+    except OSError:
+        return False  # an unreadable snapshot cannot prove that the saved FAIL judged current text
+
+
 def public_pr_body(info):
     """Return only the GitHub body; title and author are separate metadata fields."""
     return info.get("body") or ""
@@ -3973,6 +4087,7 @@ def read_only_worktree_changed(wt, head):
             or bool(status.stdout.strip()))
 
 
+CI_ANSI_RE = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
 CI_IP_RE = re.compile(r"(?<![0-9.])(?:\d{1,3}\.){3}\d{1,3}(?![0-9.])|"
                       r"(?<![0-9A-Fa-f:.])(?:[0-9A-Fa-f]{0,4}:){2,7}[0-9A-Fa-f]{0,4}(?:%[\w.-]+)?"
                       r"(?![0-9A-Fa-f:.])")
@@ -3981,8 +4096,8 @@ CI_TEMP_PATH_RE = re.compile(r"(?<![\w:/.-])(?:/tmp|/var/tmp)/[^\s`'\"<>|;&,]+")
 
 
 def ci_sanitize_text(value):
-    """Redact secrets, private IP addresses and host-local paths from CI output."""
-    text = github.scrub(str(value or ""))
+    """Strip ANSI terminal sequences, then redact sensitive CI output."""
+    text = CI_ANSI_RE.sub("", github.scrub(str(value or "")))
 
     def redact_ip(match):
         raw = match.group(0)
@@ -4005,7 +4120,7 @@ def ci_public_text(value):
 
 
 def ci_failed_log(check, *, include_run=False):
-    """Read a failed Actions log, falling back to the finished job's direct log endpoint."""
+    """Read a failed Actions log, falling back to the job endpoint when its run is still open."""
     url = check.get("detailsUrl") or check.get("targetUrl") or ""
     match = re.search(r"/runs/(\d+)(?:/job/(\d+))?", url)
     if DRY or not match:
@@ -4028,7 +4143,7 @@ def ci_failed_log(check, *, include_run=False):
             errors.append(str(exc))
             continue
         if result.returncode == 0 and result.stdout.strip():
-            return result.stdout, ""
+            return CI_ANSI_RE.sub("", result.stdout), ""
         reason = result.stderr or result.stdout
         if not reason:
             reason = f"gh run view exited with status {result.returncode}" if result.returncode else "gh run view returned an empty log"
@@ -4036,12 +4151,13 @@ def ci_failed_log(check, *, include_run=False):
 
     if job:
         try:
-            result = sh("gh", "api", f"repos/{REPO}/actions/jobs/{job}/logs", timeout=120)
+            result = sh("gh", "api", "--allow-escape-sequences",
+                        f"repos/{REPO}/actions/jobs/{job}/logs", timeout=120)
         except (RuntimeError, OSError) as exc:
             errors.append(str(exc))
         else:
             if result.returncode == 0 and result.stdout.strip():
-                return result.stdout, ""
+                return CI_ANSI_RE.sub("", result.stdout), ""
             reason = result.stderr or result.stdout
             if not reason:
                 reason = f"gh api returned status {result.returncode}" if result.returncode else "gh api returned an empty log"
@@ -4248,8 +4364,13 @@ def review(pr, rnd, kind, model, post, old=None, extra="", fix_too=False):
         # A FAIL written before the newest prompt or field-guide edit is judged again: the rules it was judged by have changed
         # (#1055, 11-16: a stale test count was a P2 FAIL, the guide made it P3, and the old FAIL was replayed six times).
         proof_ok = not read_only or DRY or has_readonly_proof(d, head)
-        if v and proof_ok and (v != "FAIL" or DRY or judged_by_current_rules(vp)):
-            return v, vp, head
+        if v and proof_ok:
+            if v != "FAIL" or DRY:
+                return v, vp, head
+            if not judged_current_text(d, info):
+                log(f"#{pr} r{rnd}-{kind}: the PR title or body changed after this FAIL, or its saved text snapshot is missing; reviewing again")
+            elif judged_by_current_rules(vp):
+                return v, vp, head
     if d.exists() and not DRY:
         retire_wt(d)
         d.rename(d.with_name(d.name + f".old{int(time.time())}"))
@@ -4364,6 +4485,7 @@ def fix(pr, rnd, model, verdict_path, head, last_head, done_in=None, prompt="fix
         else:
             return None, "could not verify the retained fixer commit"
     worker_merge_head = None
+    started = head  # where the fixer starts: the PR head, or the script's own merge of main on top of it
     if done_in:  # review-fix: the reviewer already fixed it in its own worktree; only the checks and the push run here
         d, wt, res = done_in, wt_for(done_in), {}
         if not wt.exists():
@@ -4388,10 +4510,10 @@ def fix(pr, rnd, model, verdict_path, head, last_head, done_in=None, prompt="fix
         (d / "issues.md").write_text(issues_text(info))
         base_ref = base_remote_ref()
         state = f"{CFG.branch} is already merged in; nothing to resolve."
-        # a red batch or a red merge check exists only with main merged in (#956); otherwise a clean, recent head stays as
-        # reviewed (batch mode)
-        red_with_main = verdict_path.name.startswith("batch-red-") or verdict_path.name.endswith("-fold-red.md")
-        take = not contains_main(head, main) and (needs_main(head, main) or red_with_main)
+        # a red batch or a red merge check exists only with main merged in (#956), and a person can ask for the merge (#1241);
+        # otherwise a clean, recent head stays as reviewed (batch mode)
+        wants_main = verdict_path.name.startswith(("batch-red-", "human-")) or verdict_path.name.endswith("-fold-red.md")
+        take = not contains_main(head, main) and (needs_main(head, main) or wants_main)
         if not take and not contains_main(head, main):
             state = f"{base_ref} was not merged in: the branch merges cleanly with it. Do not merge it."
         if take:
@@ -4412,6 +4534,7 @@ def fix(pr, rnd, model, verdict_path, head, last_head, done_in=None, prompt="fix
                              f"`git commit --no-edit`. Conflicted files: {', '.join(files)}")
             else:
                 state = f"{base_ref} was merged in cleanly (merge commit made)."
+                started = sh("git", "-C", str(wt), "rev-parse", "HEAD", check=True).stdout.strip()
         brief = d / "brief.md"
         verdict_text = brief_findings(verdict_path, d)
         if history_note:
@@ -4449,7 +4572,7 @@ def fix(pr, rnd, model, verdict_path, head, last_head, done_in=None, prompt="fix
             blocked = f"fixer said {status}; its commits were not pushed: "  # what it did finish goes through the same checks (#824)
         if status == "DISPUTE":
             if re.search(r"(?m)^- P[0-9] human-feedback:0\b", verdict_path.read_text()) and (
-                    new != head or branch_head(pr_info(pr)) != head):
+                    new != started or branch_head(pr_info(pr)) != head):
                 return None, "fixer disputed human feedback but the head changed"
             return "DISPUTE", rep.read_text()[-3000:]
         if dirty:
@@ -6997,10 +7120,56 @@ def status_before_run(n, started):
     return last
 
 
-def doctor():
+@contextmanager
+def doctor_report_lock(blocking=False):
+    """Serialize doctor runs per work folder."""
+    path = WORK / "locks" / "doctor-report.lock"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    handle = path.open("a")
+    try:
+        fcntl.flock(handle, fcntl.LOCK_EX if blocking else fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        handle.close()
+        yield False
+        return
+    try:
+        yield True
+    finally:
+        handle.close()
+
+
+def doctor(report_only=False):
+    with doctor_report_lock(blocking=not report_only) as acquired:
+        if not acquired:
+            raise SystemExit(github.EX_LIMITED)
+        if not report_only:
+            return _doctor()
+        attempted_at = time.time()
+        status_path = WORK / doctor_report.REFRESH_STATUS_NAME
+        status = {"attempted_at": attempted_at, "completed_at": None, "return_code": None,
+                  "status": "running", "pid": os.getpid(), "process_start": doctor_report.process_start(os.getpid())}
+        write_json_atomic(status_path, status, indent=1)
+        try:
+            rows = _doctor(report_only=True)
+        except BaseException:
+            status.update(status="failed", completed_at=time.time(), return_code=1)
+            write_json_atomic(status_path, status, indent=1)
+            raise
+        status.update(status="success", completed_at=time.time(), return_code=0)
+        write_json_atomic(status_path, status, indent=1)
+        return rows
+
+
+def _doctor(report_only=False):
     """Catch what one chain run cannot see (PLAN-review-fix.md section 4). Fixes stale state and stray approval labels
-    itself; pages the operator once ([notify] command) only when the loop is down (restarting it is their call). Writes doctor.json for the board."""
-    old = json.loads(DOCTOR.read_text()) if DOCTOR.exists() else {}
+    itself; pages the operator once ([notify] command) only when the loop is down (restarting it is their call). Writes doctor.json for the board.
+    report_only keeps the snapshot current without applying repairs, notifications, label changes, or cleanup."""
+    try:
+        old = json.loads(DOCTOR.read_text()) if DOCTOR.exists() else {}
+    except (OSError, ValueError):
+        old = {}
+    if not isinstance(old, dict):
+        old = {}
     rows = []
     temp_warning = system_temp_warning()
     if temp_warning:
@@ -7014,6 +7183,8 @@ def doctor():
     try:
         open_prs = {p["number"]: p for p in gh_client().prs(state="open", max_pages=2, limit=200)}
     except Exception as e:  # noqa: BLE001 - GitHub down must not stop the lap
+        if report_only:
+            raise SystemExit(f"pr-chain doctor --read-only: GitHub PR list unavailable: {str(e)[:120]}")
         open_prs = None
         rows.append(dict(kind="github-unreadable", what=str(e)[:120], action="none"))
     states = {}
@@ -7021,19 +7192,23 @@ def doctor():
         n, st = int(sp.parent.name), json.loads(sp.read_text())
         s, states[n] = st.get("status"), st.get("status")
         if open_prs is not None and n not in open_prs and s not in ("MERGED", "CLOSED", "BATCH-READY"):  # resume tells merged from closed
-            set_state(n, status="CLOSED", why=f"doctor: GitHub no longer lists the PR as open (state was {s})")
+            if not report_only:
+                set_state(n, status="CLOSED", why=f"doctor: GitHub no longer lists the PR as open (state was {s})")
             states[n] = "CLOSED"
-            rows.append(dict(pr=n, kind="stale-state", what=f"{s} while GitHub says not open", action="set to CLOSED"))
+            rows.append(dict(pr=n, kind="stale-state", what=f"{s} while GitHub says not open",
+                             action="not changed (report only)" if report_only else "set to CLOSED"))
         elif s == "running" and not pid_alive((CLAIMS / str(n) / "pid").read_text().strip() if (CLAIMS / str(n) / "pid").exists() else ""):
             # A landing that died (tripwire, kill, crash) goes back to where `resume` finds it, so a human approval is not
             # lost (#1057, 11-14: approved, CI green, the landing's addendum passed, then a stop; STOPPED would have
             # sent it through the UI review and the human gate again). Any other dead run is free for the next run.
             back = status_before_run(n, st.get("started"))
             back = back if back in RESUME_OWNED else None
-            set_state(n, status=back or "STOPPED", why=f"doctor: the chain process is gone; back to {back}, resume takes it up again"
-                      if back else "doctor: the chain process is gone (killed or stopped); free for the next run")
+            if not report_only:
+                set_state(n, status=back or "STOPPED", why=f"doctor: the chain process is gone; back to {back}, resume takes it up again"
+                          if back else "doctor: the chain process is gone (killed or stopped); free for the next run")
             states[n] = back or "STOPPED"
-            rows.append(dict(pr=n, kind="dead-chain", what="state said running but no chain process holds it", action=f"set to {back or 'STOPPED'}"))
+            rows.append(dict(pr=n, kind="dead-chain", what="state said running but no chain process holds it",
+                             action="not changed (report only)" if report_only else f"set to {back or 'STOPPED'}"))
         elif s == "running":
             age = time.time() - max([f.stat().st_mtime for f in sp.parent.glob("r*")] or [sp.stat().st_mtime])
             if age > 45 * 60:
@@ -7047,11 +7222,12 @@ def doctor():
                                  f"{NEEDS_PERSON_LABEL} label to let the chain try again", action="none"))
             else:
                 h = st.get("head") or ""
-                set_state(n, retries={**(st.get("retries") or {}), h: RETRY_CAP - 1}, chain_label_pending="",
-                          why=f"doctor: parked by a GitHub rate limit, not by the PR; one retry given back "
-                              f"(was: {(st.get('why') or '')[:160]})")
+                if not report_only:
+                    set_state(n, retries={**(st.get("retries") or {}), h: RETRY_CAP - 1}, chain_label_pending="",
+                              why=f"doctor: parked by a GitHub rate limit, not by the PR; one retry given back "
+                                  f"(was: {(st.get('why') or '')[:160]})")
                 rows.append(dict(pr=n, kind="limit-parked", what=f"{s} at the retry cap after a GitHub rate limit",
-                                 action="one retry given back"))
+                                 action="not changed (report only)" if report_only else "one retry given back"))
         elif s in ("POLICY-HOLD", "AWAIT-HUMAN"):
             labeled = open_prs is not None and HUMAN_LABEL in [lb["name"] for lb in (open_prs.get(n) or {}).get("labels") or []]
             what = (f"{s}: the {HUMAN_LABEL} label on it is older than these screenshots; remove it and add it again to approve them"
@@ -7061,28 +7237,32 @@ def doctor():
             due = st.get("rest_until") or 0
             back = f"back at {time.strftime('%H:%M', time.localtime(due))}" if due > time.time() else "due: next free slot"
             rows.append(dict(pr=n, kind="resting", what=(st.get("why") or "")[:140], action=back))
-    for n, s in states.items():  # a finished chain keeps nothing on this machine (leftovers are what fills the disk)
-        if s == "running" or not pr_leftovers(n):
-            continue
-        try:
-            if s in ("MERGED", "CLOSED") and pr_state(n) in ("MERGED", "CLOSED"):  # GitHub confirms it: dirty worktrees and orphans go too
-                cleanup_pr(n, force=True)
-            elif s not in ("MERGED", "CLOSED"):  # an open PR between runs: stage worktrees from before this chain's end, clean ones only
-                cleanup_pr(n, quiet=True)
-        except Exception as e:  # noqa: BLE001 - one PR's cleanup must not stop the doctor
-            log(f"#{n} cleanup failed: {str(e)[:120]}")
-    run_janitor()
+    if not report_only:
+        for n, s in states.items():  # a finished chain keeps nothing on this machine (leftovers are what fills the disk)
+            if s == "running" or not pr_leftovers(n):
+                continue
+            try:
+                if s in ("MERGED", "CLOSED") and pr_state(n) in ("MERGED", "CLOSED"):  # GitHub confirms it: dirty worktrees and orphans go too
+                    cleanup_pr(n, force=True)
+                elif s not in ("MERGED", "CLOSED"):  # an open PR between runs: stage worktrees from before this chain's end, clean ones only
+                    cleanup_pr(n, quiet=True)
+            except Exception as e:  # noqa: BLE001 - one PR's cleanup must not stop the doctor
+                log(f"#{n} cleanup failed: {str(e)[:120]}")
+        run_janitor()
     for n, p in (open_prs or {}).items():
         ours = is_our_author((p.get("author") or {}).get("login"))  # outside PRs are never touched
         if ours and HUMAN_LABEL in [lb["name"] for lb in p.get("labels") or []] and states.get(n) in STRAY_LABEL_STATES:
             if approval_is_current(n):  # the label IS a person's approval of this gate; a conflict or red CI after it does not withdraw it
                 continue
-            sh("gh", "pr", "edit", str(n), "-R", REPO, "--remove-label", HUMAN_LABEL)
-            rows.append(dict(pr=n, kind="stray-label", what=f"{HUMAN_LABEL} left on a {states[n]} PR", action="label removed"))
+            if not report_only:
+                sh("gh", "pr", "edit", str(n), "-R", REPO, "--remove-label", HUMAN_LABEL)
+            rows.append(dict(pr=n, kind="stray-label", what=f"{HUMAN_LABEL} left on a {states[n]} PR",
+                             action="not changed (report only)" if report_only else "label removed"))
     history = build_history()
-    for sp in (WORK / "issues").glob("*/STATE.json"):
-        if sp.parent.name.isascii() and sp.parent.name.isdigit():
-            migrate_build_failure(int(sp.parent.name), json.loads(sp.read_text()), history)
+    if not report_only:
+        for sp in (WORK / "issues").glob("*/STATE.json"):
+            if sp.parent.name.isascii() and sp.parent.name.isdigit():
+                migrate_build_failure(int(sp.parent.name), json.loads(sp.read_text()), history)
     recent = history[-3:]
     broken = len(recent) == 3 and all(
         isinstance(agent.get("secs"), (int, float)) and 0 <= agent["secs"] < 60
@@ -7091,9 +7271,11 @@ def doctor():
     if broken:
         error = next((end.get("agent_error") or agent_error(WORK / "issues" / str(n)) for n, _, end in reversed(recent)
                       if end.get("agent_error") or agent_error(WORK / "issues" / str(n))), "agent error unavailable")
+        build_action = ("already paged" if build_paged else "notification suppressed (report only)" if report_only and CFG.notify_cmd
+                        else "operator paged" if CFG.notify_cmd else "configure notify")
         rows.append(dict(kind="build-broken", what=f"last 3 builds ended quickly without a report: {error}",
-                         action="already paged" if build_paged else "operator paged" if CFG.notify_cmd else "configure notify"))
-        if not build_paged and CFG.notify_cmd:
+                         action=build_action))
+        if not report_only and not build_paged and CFG.notify_cmd:
             result = sh(*shlex.split(CFG.notify_cmd), f"pr-chain build stage broken: {error}")
             if result.returncode == 0:
                 build_paged = now()
@@ -7103,15 +7285,18 @@ def doctor():
         build_paged = None
     paged = old.get("paged_loop_down")
     if not loop_alive():
-        rows.append(dict(kind="loop-down", what="pr-chain-loop is not running", action="operator paged" if not paged else "already paged"))
-        if not paged and CFG.notify_cmd:
+        loop_action = ("already paged" if paged else "notification suppressed (report only)" if report_only and CFG.notify_cmd
+                       else "operator paged" if CFG.notify_cmd else "configure notify")
+        rows.append(dict(kind="loop-down", what="pr-chain-loop is not running", action=loop_action))
+        if not report_only and not paged and CFG.notify_cmd:
             sh(*shlex.split(CFG.notify_cmd), "pr-chain loop is not running; restart is your call")
             paged = now()
     else:
         paged = None
     write_json_atomic(DOCTOR, dict(ts=now(), rows=rows, paged_loop_down=paged, paged_build_broken=build_paged), indent=1)
-    for r in rows:
-        ledger(stage="doctor", **r) if r["kind"] in ("stale-state", "stray-label", "limit-parked", "loop-down", "build-broken") else None
+    if not report_only:
+        for r in rows:
+            ledger(stage="doctor", **r) if r["kind"] in ("stale-state", "stray-label", "limit-parked", "loop-down", "build-broken") else None
     return rows
 
 
@@ -7796,7 +7981,17 @@ def _shared_batch_finish_claims():
                 continue
             path = state_path(number)
             state = json.loads(path.read_text()) if path.exists() else {}
-            if state.get("status") == "BATCH-READY":
+            if state.get("status") == "NEEDS-PERSON":
+                authority.park(
+                    resource,
+                    latest.record.generation,
+                    run_id,
+                    reason=str(state.get("why") or "NEEDS-PERSON"),
+                    wake_condition="status:NEEDS-PERSON",
+                    stage="needs_person",
+                    wake_updated_at_utc_ms=int(time.time() * 1000),
+                )
+            elif state.get("status") == "BATCH-READY":
                 authority.park(resource, latest.record.generation, run_id,
                                reason="batch pass finished; awaiting the next batch lap",
                                wake_condition="status:BATCH-READY", stage="batch")
@@ -9251,7 +9446,8 @@ def main():
     sim.add_argument("--parallelism", type=int, default=1, help="issues processed at once (1-100)")
     sim.add_argument("--review-rounds", type=int, default=2, help="review rounds per issue (1-20)")
     rp.add_argument("--export", choices=("csv", "markdown"), help="export project spend, effort and outcome data")
-    sub.add_parser("doctor", help="stale state, stray labels, loop down, who needs the maintainer; writes doctor.json")
+    doctor_cmd = sub.add_parser("doctor", help="stale state, stray labels, loop down, who needs the maintainer; writes doctor.json")
+    doctor_cmd.add_argument("--read-only", action="store_true", help="refresh the board report without repairs, notifications, or cleanup")
     sub.add_parser("permissions", help="check GitHub credential permissions for the configured repository")
     sub.add_parser("stop")
     ac = sub.add_parser("accept", help=f"add {ACCEPT_LABEL} to an open issue so the background loop builds it")
@@ -9320,7 +9516,7 @@ def main():
         except (TypeError, ValueError, RuntimeError) as e:
             raise SystemExit(f"pr-chain compare: {e}") from e
     elif a.cmd == "doctor":
-        for r in doctor():
+        for r in doctor(report_only=a.read_only):
             print(f"{('#' + str(r['pr'])) if r.get('pr') else '-':>6}  {r['kind']:<17} {r['what'][:90]}  [{r['action']}]")
     else:
         backup_config()
