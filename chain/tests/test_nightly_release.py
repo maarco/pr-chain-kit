@@ -128,6 +128,8 @@ finally:
         os.environ.pop("GITHUB_EVENT_NAME", None)
     else:
         os.environ["GITHUB_EVENT_NAME"] = previous_event_name
+# The remaining cases exercise ordinary release planning, independent of the workflow that runs this test.
+os.environ["GITHUB_EVENT_NAME"] = "push"
 sh("git", "init", "-q", "-b", "main")
 commit("start", **{"pr_chain_kit/__init__.py": '__version__ = "0.1.0"\n', "chain/migrations.json": '{"releases": []}\n',
                    "changes/1.fixed.md": "- old fix before 0.1.0 (#1).\n"})
