@@ -614,7 +614,8 @@ current loop can continue; when the loop is stopped, **Start Loop** clears the r
   `limits.prs_at_once` PRs free (set it with `[limits] prs_at_once` in `pr-chain.toml`); with 1, threads above 1 run nothing.
 - Places: a pull request or issue holds one of the `limits.prs_at_once` places while a run works on it and while an open
   pull request is parked in `WAITING-CI` or has an unconfirmed GitHub write. Every other parked state gives the place
-  back. A pull request that a person
+  back. A job that has shown no sign of life for the takeover time plus one hour (1 hour 45 minutes with the default
+  heartbeat) holds no place, also when no pass takes its number up again. A pull request that a person
   approved after its screenshots, at the head that has the approval, lands without a place when all are taken, and the log
   says so. After a new push it needs a place for its new review. Free threads take an approved pull request, like one whose
   checks have finished, before new issues; they do not wait for the `resume` pass.
