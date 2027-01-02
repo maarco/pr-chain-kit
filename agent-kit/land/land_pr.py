@@ -283,11 +283,11 @@ if APPROVE_ONLY:
     if was_draft and (dod_required or ready_at):
         end = time.time() + 300
         while True:
-            refresh_ready_event()
             s = state()
             if s["state"] != "OPEN" or s["headRefOid"] != head:
                 sys.exit(f"STOP: #{number} is {s['state']} at {s['headRefOid']}, expected OPEN at {head}")
             identity, conclusion, summary = latest_dod()
+            refresh_ready_event()
             fresh = started_after_ready(identity, ready_at)
             if fresh and conclusion and conclusion.upper() in PASSING:
                 break
@@ -319,8 +319,8 @@ while True:
     if s["mergeStateStatus"] in ("BEHIND", "DIRTY"):
         sys.exit(f"STOP: #{number} is {s['mergeStateStatus']}")
     if was_draft and (dod_required or ready_at):
-        refresh_ready_event()
         identity, conclusion, summary = latest_dod()
+        refresh_ready_event()
         fresh = started_after_ready(identity, ready_at)
         if fresh and conclusion and conclusion.upper() not in PASSING:
             sys.exit(f"STOP: dod/ready-for-review failed after ready: {summary}")
@@ -371,8 +371,8 @@ while True:
 def settled(s):
     """GitHub counts an approval, works out the merge state and reruns the readiness check some seconds late (#935)."""
     if was_draft and (dod_required or ready_at):
-        refresh_ready_event()
         identity, conclusion, _ = latest_dod()
+        refresh_ready_event()
         if not started_after_ready(identity, ready_at) or not conclusion:
             return False
     return (not s["isDraft"] and s.get("reviewDecision") != "REVIEW_REQUIRED"
@@ -405,8 +405,8 @@ if s["state"] == "OPEN" and s["headRefOid"] == head:
         sys.exit(f"STOP: #{number} is no longer ready to merge ({s['mergeStateStatus']}, {s.get('reviewDecision')})")
     ci_runs = check_urls(s, require_green(s))
     if was_draft and (dod_required or ready_at):
-        refresh_ready_event()
         identity, conclusion, summary = latest_dod()
+        refresh_ready_event()
         fresh = started_after_ready(identity, ready_at)
         if fresh and conclusion and conclusion.upper() not in PASSING:
             sys.exit(f"STOP: dod/ready-for-review failed after ready: {summary}")
