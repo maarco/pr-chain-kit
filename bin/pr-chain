@@ -4520,6 +4520,9 @@ def ci_evidence(head, *, include_attention=False):
             row += f", details {ci_public_text(details)}"
         rows.append(row)
     active_states = {"QUEUED", "IN_PROGRESS", "PENDING", "REQUESTED", "WAITING", "EXPECTED"}
+    running = [c for c in rollup or [] if str(c.get("status") or c.get("state") or "").upper() in active_states]
+    results = kit.check_results(rollup or [])
+    unfinished = [n for n in required if results.get(n) not in (*kit.PASSING_RESULTS, *kit.RED_RESULTS)] if running else []
     for raw_name, check in kit.latest_checks(rollup or []).items():
         if raw_name in required_names:
             continue
@@ -4548,6 +4551,11 @@ def ci_evidence(head, *, include_attention=False):
     for name in required:
         if name not in reported:
             lines.append(f"- `{name}` (required): status `MISSING`, result `NO RESULT`, check-run ID `unavailable`")
+    if unfinished and include_attention:  # a check that collects others appears only once its parts ended (#1302)
+        lines.append("Required checks that have not finished yet, while checks of this head still run: "
+                     + ", ".join(f"`{name}`" for name in unfinished) + ". That is no finding and no reason for FAIL: pr-chain waits "
+                     "for them after your verdict and merges only when every required check is green at this head. "
+                     "Name them under `Not read:`.")
     if any(item["state"] in {"red", "running"} for item in attention):
         lines.extend(("", "Non-required checks that are red or running (informational; they do not block by themselves):"))
         if include_attention:  # a reviewer decides on them; a fixer only reads them
