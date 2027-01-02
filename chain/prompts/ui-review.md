@@ -42,10 +42,10 @@ So any behavior that needs a reply, a peer or a timed event must be STAGED. Stag
       disposable worktree: building in it is allowed. From `{{WT}}/{{FE}}` run
       `npm run build 2>&1 | tail -5` (skip when `dist/index.html` exists; only the project's build folder is writable there) and
       `{{PW_CACHE}} HOME={{SCRATCH_HOME}}{{ENV}} <scenario switch> node "<proof path printed by the git diff above>" {{DIR}}/proof 2>&1 | tail -30`
-      (the scenario switch is an env variable such as `HISTORY_PROOF_SCENARIOS=<scenario name>`; the browsers path is needed because the scratch HOME has no browser).
+      (the scenario switch is an env variable such as `HISTORY_PROOF_SCENARIOS=<scenario name>`).
       Then copy the one or two proof screenshots that show the behavior to `{{SHOTS}}/proof-<name>.png`: only PNG files at the
       top level of {{SHOTS}} are posted on the PR.
-      Run only the scenario(s) this PR adds or changes. A proof needs no running stack, so it works even when the stack is broken.
+      Run only the scenario(s) this PR adds or changes. A proof needs no running stack.
    c. Your own staging on the given stack: copy {{UI_SHOOT}} into {{DIR}}; when that shooter imports `screenshot_quality`,
       also copy {{UI_SHOOT_QUALITY}} into {{DIR}}. Edit the shooter copy (the page object is `pg`), and use
       Playwright route interception or injected events to feed the page the reply, peer message or error it needs.
@@ -53,21 +53,21 @@ So any behavior that needs a reply, a peer or a timed event must be STAGED. Stag
       {{SHOTS}}/term-*.png (see Terminal screenshots above). For a state those specs do not reach, write a spec: copy one
       from {{WT}}/tests/tmux/specs/, keep its config, add the steps that reach the state and a `capture` step there, save
       it as {{DIR}}/specs/<name>.json and run `{{TERM_SHOOT}}` with that path. Every `capture` and every passing
-      `wait_for` becomes a PNG. The tool runs the app with a throwaway HOME, no hub and no keyring, and scrubs names;
+      `wait_for` becomes a PNG. The tool uses a throwaway HOME, no hub and no keyring, and scrubs names;
       never run the app in a terminal any other way.
    A staged shot counts. Say in the verdict how it was staged. When a shot shows the behavior missing, that is a finding only
    after you rule out your own staging: compare with the PR's proof for the same scenario, and say which one you trust and why.
-   Every screenshot, from the shooting script, an edited browser proof or your own script, passes `animations="disabled"`
-   (`animations: "disabled"` in JavaScript). It finishes running transitions first, so a screenshot taken right after a
-   resize or a theme change shows the settled page.
+   Every screenshot, whatever script takes it, passes `animations="disabled"` (`animations: "disabled"` in JavaScript).
+   It finishes running transitions first, also after a resize or a theme change.
 3. Shoot the rest with `{{UI_SHOOT}}`:
-   A script of your own switches the theme the way the app does (`ui_shoot.py` sets the class `dark` on the page), not only the color scheme of the browser.
+   A script of your own switches the theme as the app does (`ui_shoot.py` sets the class `dark`), not only the browser's color scheme.
    `uv run -q --no-project --with playwright==1.62.0 python -I {{UI_SHOOT}} --url {{STACK_URL}} --routes <r1,r2> --out {{SHOTS}}`
-   It checks every PNG before returning control to you and reloads and re-shoots a blank image once. If it still reports
-   blank screenshots, stop without opening those PNGs or continuing the review; write `NO-VERDICT`. It writes dark and light
-   at 1440x900, 820 wide and 390 wide, plus overflow.json. Byte-identical pairs become one unthemed image, listed by route and size under `one theme` in overflow.json. Kind A: every changed state gets shots at
+   `--routes` takes only addresses the app really has; reach every other screen with clicks in a copy of the screenshot script.
+   It checks each PNG and reloads blank images once. If blanks persist, read the output for asset or page errors; the
+   address may not exist. Stop without opening those PNGs or continuing; write `NO-VERDICT`. It writes dark and light
+   at 1440x900, 820 wide and 390 wide, plus overflow.json. Kind A: every changed state gets shots at
    every size and theme. Kind B: the affected screen in its empty, filled and long-text states is enough; this is a regression
-   sweep, not a design review. Missing coverage is your job, not a finding: a state that a click, typed input or narrow width
+   sweep. Missing coverage is your job, not a finding: a state that a click, typed input or narrow width
    can reach is shot before you judge. Never write a P0, P1 or P2 about a shot you did not take (the one exception is the
    `cannot be produced` finding in step 5). Kind C: a terminal has one size and theme; shoot each changed command or panel state.
    The shots go into a public PR comment. Any data you type or mock uses neutral made-up names (devbox, studio-mac, laptop,
@@ -75,7 +75,7 @@ So any behavior that needs a reply, a peer or a timed event must be STAGED. Stag
 4. Look at every shot with your image reader. Do not judge from code. Kind A: run this full checklist on what you saw: lines and borders as decoration, more than one accent, pills and
    chips, left accent bars, commas in headings, "Learn more" links, icons that are not lucide, components rebuilt instead of
    reused from `src/components/ui/`, hardcoded colors, casing and labels against sibling screens, dense layout broken, text
-   clipped or wrapped badly at 390 and 820, sideways overflow (every screenshot overflow value in overflow.json must be false; `one theme` is metadata), contrast in both themes,
+   clipped or wrapped badly at 390 and 820, sideways overflow (overflow.json must be all false; its `one theme` lists identical pairs, saved as one image), contrast in both themes,
    anything that regressed on the sibling screen. Kind B: check only overflow, clipping, contrast and regressions on the
    affected screen; mark the design items `n/a, no markup or style in the diff`.
    Kind C: read every term-*.png for text cut off or wrapped mid-word, misaligned columns, stray debug or traceback

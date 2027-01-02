@@ -1177,9 +1177,10 @@ g18.fold_worktree, g18.heal_train = lambda pr: tmp, lambda train: None
 g18.FOLD_LOCKS = tmp / "fold-locks18"
 g18.pr_info = lambda pr: {}
 fold_timeouts18 = []
-g18.sh = lambda *c, **k: (fold_timeouts18.append(k.get("timeout")), types.SimpleNamespace(returncode=0, stdout="", stderr=""))[1]
+g18.sh = lambda *c, **k: (fold_timeouts18.append((k["env"].get("PR_CHAIN_FOLD_LIMIT"), k.get("timeout"))), types.SimpleNamespace(returncode=0, stdout="", stderr=""))[1]
 g18.fold(18, {"isCrossRepository": False, "headRefOid": "head"})
-check("fold: outer timeout covers configured merge checks plus overhead", fold_timeouts18, [1920])
+check("fold: outer timeout covers configured merge checks plus overhead and the wait for a check slot", fold_timeouts18,
+      [("1920", 1920 + 7200)])
 
 # A failure without parsed test ids cannot be excused by another job's known flake.
 g18.sh = lambda *c, **k: types.SimpleNamespace(returncode=0,

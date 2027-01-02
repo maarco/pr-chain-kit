@@ -63,6 +63,9 @@ def test_single_unthemed_screenshot_is_not_a_same_theme_problem():
 
 def test_ui_shooter_collapses_identical_theme_captures():
     class Page:
+        def on(self, *_args):
+            pass
+
         def goto(self, *_args, **_kwargs):
             pass
 

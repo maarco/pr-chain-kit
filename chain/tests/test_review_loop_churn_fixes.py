@@ -307,7 +307,8 @@ pc3.branch_head = lambda info: info["headRefOid"]
 
 def capture_fold_sh(*cmd, **kwargs):
     if any("fold.py" in str(arg) for arg in cmd):
-        captured_timeouts.append(kwargs.get("timeout"))
+        # fold.py keeps its own limit; the outer one adds the longest wait for a check slot (#1304).
+        captured_timeouts.append(int(kwargs["env"]["PR_CHAIN_FOLD_LIMIT"]))
     return types.SimpleNamespace(returncode=0, stdout="", stderr="")
 
 
@@ -316,7 +317,7 @@ fold_info = {"number": 42, "headRefName": "b", "headRefOid": "h0", "isCrossRepos
 
 pc3.CFG.merge_checks = [{"name": "suite", "match": ["*.py"], "cmd": ["pytest"], "timeout": 1800}]
 pc3.fold(42, fold_info)
-check("fold: outer timeout covers single 1800s merge_check plus overhead",
+check("fold: limit covers single 1800s merge_check plus overhead",
       captured_timeouts[-1] >= 1920, True)
 
 pc3.CFG.merge_checks = [
@@ -324,17 +325,17 @@ pc3.CFG.merge_checks = [
     {"name": "suite", "match": ["*.py"], "cmd": ["pytest"], "timeout": 1800},
 ]
 pc3.fold(42, fold_info)
-check("fold: outer timeout sums multiple merge_checks plus overhead",
+check("fold: limit sums multiple merge_checks plus overhead",
       captured_timeouts[-1] >= 2520, True)
 
 pc3.CFG.merge_checks = [{"name": "fast", "match": ["*.py"], "cmd": ["ruff"], "timeout": 60}]
 pc3.fold(42, fold_info)
-check("fold: outer timeout keeps 900s floor for short merge_checks",
+check("fold: limit keeps 900s floor for short merge_checks",
       captured_timeouts[-1], 900)
 
 pc3.CFG.merge_checks = []
 pc3.fold(42, fold_info)
-check("fold: outer timeout defaults to 900s when no merge_checks configured",
+check("fold: limit defaults to 900s when no merge_checks configured",
       captured_timeouts[-1], 900)
 
 
