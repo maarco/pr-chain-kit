@@ -19,7 +19,7 @@ pc = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name
 loader.exec_module(pc)
 
 REVIEWED, MOVED = "a" * 40, "b" * 40
-OPEN, BEFORE, AFTER = "OPEN", "2026-01-01T00:00:00Z", "2026-01-01T00:05:00Z"
+OPEN, BEFORE, AFTER = "OPEN", "The title", "Another title"
 
 
 class BaseMoved(unittest.TestCase):
@@ -27,13 +27,13 @@ class BaseMoved(unittest.TestCase):
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
         self.root = Path(folder.name)
-        self.main, self.state, self.updated, self.writes = REVIEWED, OPEN, BEFORE, []
+        self.main, self.state, self.title, self.writes = REVIEWED, OPEN, BEFORE, []
 
     def github(self, *args):
         if args[:2] == ("issue", "view"):
             if args[2] == "34":
-                return {"number": 34, "state": self.state, "updatedAt": self.updated}
-            return {"number": int(args[2]), "state": OPEN, "updatedAt": BEFORE}
+                return {"number": 34, "state": self.state, "updatedAt": "2026-01-01T00:00:00Z", "title": self.title}
+            return {"number": int(args[2]), "state": OPEN, "updatedAt": "2026-01-01T00:00:00Z"}
         if args[:2] == ("pr", "view"):
             return {"number": int(args[2]), "state": OPEN}
         return [[]]
@@ -89,14 +89,14 @@ class BaseMoved(unittest.TestCase):
     def test_a_changed_or_closed_issue_still_wins_over_a_build(self):
         def edited():
             self.merge()
-            self.updated = AFTER
+            self.title = AFTER
 
         def closed():
             self.merge()
             self.state = "CLOSED"
 
         self.assertEqual(self.review("BUILD", edited), "retry")
-        self.updated = BEFORE
+        self.title = BEFORE
         self.assertEqual(self.review("BUILD", closed), "closed")
         self.assertEqual(self.writes, [])
 

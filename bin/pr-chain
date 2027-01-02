@@ -5996,6 +5996,18 @@ def pick_issue(a=None):
     return free[0]["number"] if free else None
 
 
+ISSUE_FIELDS = "number,title,body,state,updatedAt,comments,labels"
+
+
+def issue_said(issue):
+    """What others say on an issue: its text, labels and comments, without what the chain adds while it works (#1307).
+    `updatedAt` cannot tell them apart. An agent note counts: it can hold new facts."""
+    comments = [row["body"] for row in issue.get("comments") or []]
+    return (issue.get("title"), issue.get("body"),
+            sorted(row["name"] for row in issue.get("labels") or [] if not row["name"].startswith("pr-chain/")),
+            [body for body in comments if "<!-- agent-note -->" in body or not chain_wrote(body)])
+
+
 def preflight_issue(n, a, directory, main, *, model_role="review"):
     """Review whether an issue still needs a build before invoking the builder."""
     import issue_preflight
@@ -6005,7 +6017,7 @@ def preflight_issue(n, a, directory, main, *, model_role="review"):
     preflight = directory / "preflight"
     preflight.mkdir(parents=True, exist_ok=True)
     worktree = wt_for(preflight)  # the read-only sandbox checks exactly this path, so the review runs there (#422)
-    issue = gh_json("issue", "view", str(n), "-R", REPO, "--json", "number,title,body,state,updatedAt,comments")
+    issue = gh_json("issue", "view", str(n), "-R", REPO, "--json", ISSUE_FIELDS)
     if (not isinstance(issue, dict) or issue.get("number") != n
             or issue.get("state") != "OPEN" or not isinstance(issue.get("updatedAt"), str)
             or not issue["updatedAt"]):
@@ -6027,7 +6039,7 @@ def preflight_issue(n, a, directory, main, *, model_role="review"):
     )
 
     def get_issue(number):
-        return gh_json("issue", "view", str(number), "-R", REPO, "--json", "number,state,updatedAt")
+        return gh_json("issue", "view", str(number), "-R", REPO, "--json", ISSUE_FIELDS)
 
     def get_pr(number):
         return gh_json("pr", "view", str(number), "-R", REPO, "--json", "number,state")
@@ -6065,7 +6077,7 @@ def preflight_issue(n, a, directory, main, *, model_role="review"):
     return issue_preflight.review_issue(
         n, result, run_review=run_review,
         get_issue=get_issue, get_pr=get_pr, comment=post_comment, close=close_issue,
-        expected_updated_at=issue.get("updatedAt"),
+        still_the_same=lambda now: issue_said(now) == issue_said(issue),
     )
 
 
