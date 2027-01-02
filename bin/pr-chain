@@ -49,7 +49,7 @@ Work, ledger and logs: the [paths] work folder (ledger.jsonl, prs/<n>/r<k>-<role
 import argparse
 import calendar
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from datetime import datetime
 from difflib import SequenceMatcher
 import errno
@@ -3394,6 +3394,17 @@ def pr_leftovers(pr):
             + list(CODE_INDEX.glob(stem + "*")))
 
 
+def job_elsewhere(pr):
+    """Return True for another local job, False if none are visible, or None if activity cannot be inspected.
+    Jobs register in active-runs/; `claims/<n>/pid` has no writer any more, so every running job looked dead (#943).
+    A process's own job does not count: it tidies up at its end."""
+    try:
+        return any(run["kind"] == "pr" and run["number"] == int(pr) and run["pid"] != os.getpid()
+                   for run in shared_activity.live_runs(WORK, strict=True))
+    except OSError:
+        return None
+
+
 def cleanup_pr(pr, force=False, quiet=False):
     """A chain that ended needs none of the working copies its stages made. Remove every worktree of the PR (with the code
     index each built), the UI stacks' build output and orphan round worktrees. `force` (the PR merged or closed) also
@@ -3401,28 +3412,36 @@ def cleanup_pr(pr, force=False, quiet=False):
     Leftovers of finished PRs are what fills the disk. Returns how many worktrees went."""
     if DRY:
         return 0
-    claim = CLAIMS / str(pr)
-    if claim.exists() and pid_alive((claim / "pid").read_text().strip() if (claim / "pid").exists() else ""):
-        return 0  # a chain is working on it right now
-    pdir = WORK / "prs" / str(pr)
-    gone = 0
-    for wt in list(pdir.glob("*/wt")) + list(WT_ROOT.glob(f"pr-{pr}-*")):  # */wt: worktrees made before 11-14, and `.old<ts>` orphans
-        if wt.exists():
-            drop_wt(wt, force=force, quiet=quiet)
-            gone += not wt.exists()
-    for stack in pdir.glob("*/stack"):
-        clean_stack(stack)
-    stem = str(WT_ROOT).lstrip("/").replace("/", "-") + f"-pr-{pr}-"
-    for f in CODE_INDEX.glob(stem + "*"):  # indexes of worktrees that were removed some other way
-        try:
-            f.unlink()
-        except OSError:
-            pass
-    if gone:
-        sh("git", "-C", str(CHECKOUT), "worktree", "prune")
-        ledger(pr=pr, stage="cleanup", worktrees=gone, forced=force)
-        log(f"#{pr} cleaned {gone} leftover worktree(s)" + (" of a finished PR" if force else ""))
-    return gone
+    if not WORK.is_dir():
+        return 0
+    with shared_activity.run_lock(WORK, "pr", int(pr), allow_unlocked_read=True) as readable:
+        if readable is None or job_elsewhere(pr) is not False:
+            return 0  # a chain is working on it right now
+        pdir = WORK / "prs" / str(pr)
+        gone = 0
+        for wt in list(pdir.glob("*/wt")) + list(WT_ROOT.glob(f"pr-{pr}-*")):  # */wt: worktrees made before 11-14, and `.old<ts>` orphans
+            if job_elsewhere(pr) is not False:
+                return gone  # one began meanwhile, and the next folder can be its own
+            if wt.exists():
+                drop_wt(wt, force=force, quiet=quiet)
+                gone += not wt.exists()
+        for stack in pdir.glob("*/stack"):
+            if job_elsewhere(pr) is not False:
+                return gone  # a job may have started after the last worktree check
+            clean_stack(stack)
+        stem = str(WT_ROOT).lstrip("/").replace("/", "-") + f"-pr-{pr}-"
+        for f in CODE_INDEX.glob(stem + "*"):  # indexes of worktrees that were removed some other way
+            if job_elsewhere(pr) is not False:
+                return gone
+            try:
+                f.unlink()
+            except OSError:
+                pass
+        if gone:
+            sh("git", "-C", str(CHECKOUT), "worktree", "prune")
+            ledger(pr=pr, stage="cleanup", worktrees=gone, forced=force)
+            log(f"#{pr} cleaned {gone} leftover worktree(s)" + (" of a finished PR" if force else ""))
+        return gone
 
 
 def src_path(wt):
@@ -7544,19 +7563,34 @@ def _doctor(report_only=False):
             states[n] = "CLOSED"
             rows.append(dict(pr=n, kind="stale-state", what=f"{s} while GitHub says not open",
                              action="not changed (report only)" if report_only else "set to CLOSED"))
-        elif s == "running" and not pid_alive((CLAIMS / str(n) / "pid").read_text().strip() if (CLAIMS / str(n) / "pid").exists() else ""):
-            # A landing that died (tripwire, kill, crash) goes back to where `resume` finds it, so a human approval is not
-            # lost (#1057, 11-14: approved, CI green, the landing's addendum passed, then a stop; STOPPED would have
-            # sent it through the UI review and the human gate again). Any other dead run is free for the next run.
-            back = status_before_run(n, st.get("started"))
-            back = back if back in RESUME_OWNED else None
-            if not report_only:
-                set_state(n, status=back or "STOPPED", why=f"doctor: the chain process is gone; back to {back}, resume takes it up again"
-                          if back else "doctor: the chain process is gone (killed or stopped); free for the next run")
-            states[n] = back or "STOPPED"
-            rows.append(dict(pr=n, kind="dead-chain", what="state said running but no chain process holds it",
-                             action="not changed (report only)" if report_only else f"set to {back or 'STOPPED'}"))
         elif s == "running":
+            active = job_elsewhere(n)
+            if active is None:
+                rows.append(dict(pr=n, kind="activity-unavailable", what="could not verify local active runs", action="left running"))
+                continue
+            if not active:
+                with (nullcontext(False) if report_only else
+                      shared_activity.run_lock(WORK, "pr", n, allow_unlocked_read=True)) as readable:
+                    if readable is None:
+                        rows.append(dict(pr=n, kind="activity-unavailable", what="could not verify local active runs", action="left running"))
+                        continue
+                    active = job_elsewhere(n)
+                    if active is None:
+                        rows.append(dict(pr=n, kind="activity-unavailable", what="could not verify local active runs", action="left running"))
+                        continue
+                    if not active:
+                        # A landing that died (tripwire, kill, crash) goes back to where `resume` finds it, so a human approval is not
+                        # lost (#1057, 11-14: approved, CI green, the landing's addendum passed, then a stop; STOPPED would have
+                        # sent it through the UI review and the human gate again). Any other dead run is free for the next run.
+                        back = status_before_run(n, st.get("started"))
+                        back = back if back in RESUME_OWNED else None
+                        if not report_only:
+                            set_state(n, status=back or "STOPPED", why=f"doctor: the chain process is gone; back to {back}, resume takes it up again"
+                                      if back else "doctor: the chain process is gone (killed or stopped); free for the next run")
+                        states[n] = back or "STOPPED"
+                        rows.append(dict(pr=n, kind="dead-chain", what="state said running but no chain process holds it",
+                                         action="not changed (report only)" if report_only else f"set to {back or 'STOPPED'}"))
+                        continue
             age = time.time() - max([f.stat().st_mtime for f in sp.parent.glob("r*")] or [sp.stat().st_mtime])
             if age > 45 * 60:
                 rows.append(dict(pr=n, kind="quiet-stage", what=f"no stage change for {int(age // 60)} min", action="watching"))
