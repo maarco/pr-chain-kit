@@ -19,5 +19,7 @@ Work only inside {{DIR}}. {{CALLS_RULE}} Pipe long output through `tail -40`. Pu
 3. (b) `git -C {{WT}} diff --stat {{OLD_BASE}} {{MAIN}}` lists what {{BASE_BRANCH}} changed. For each file the PR changes, and each module the PR's code imports,
    calls or relies on, say whether {{BASE_BRANCH}} touched it. If it did, read the hunk; if it changes the PR's behavior or assumptions, FAIL and name the hunk.
 4. Write {{DIR}}/verdict.md. First line exactly `PASS` or `FAIL`. Then `head {{HEAD}}`, `base {{MAIN}}`, `addendum to {{OLD}} (base {{OLD_BASE}})`,
-   `Commands:` with results, `Findings:` (same bullet shape as a full review: `- P<n> <path>:<line> - <wrong> - <trigger>`). No AI attribution.
+   `Optional check decisions:` with one line for each red optional check. Each line states `caused by this pull request`,
+   `also red on the base for another reason`, or `unrelated`, and why. Running checks are already identified in the evidence; do not wait for them. Then `Commands:` with results,
+   `Findings:` (same bullet shape as a full review: `- P<n> <path>:<line> - <wrong> - <trigger>`). No AI attribution.
 5. Last output line: `VERDICT: PASS` or `VERDICT: FAIL`, then a one-line reason.

@@ -26,6 +26,9 @@ _RENOVATE_ROW_RE = re.compile(
     r"\|\s*(?:\[(?P<pkg_md>[^\]]+)\]\([^)]+\)|`?(?P<pkg_plain>[A-Za-z0-9_.@/-]+)`?)\s*\|[^|]*\|[^|]*"
     r"`?v?(?P<old>\d+(?:\.\d+)*[^`\s|]*)`?\s*(?:->|→)\s*`?v?(?P<new>\d+(?:\.\d+)*[^`\s|]*)`?",
 )
+_DETAILS_TAG_RE = re.compile(r"<\s*(?P<closing>/)?\s*details\b[^>]*>", re.IGNORECASE)
+_HTML_COMMENT_RE = re.compile(r"<!--.*?(?:-->|$)", re.DOTALL)
+_UPDATE_COUNT_RE = re.compile(r"\b(?P<count>\d+)\s+updates?\b", re.IGNORECASE)
 _SEMVER_RE = re.compile(r"^[vV]?(0|[1-9][0-9]*)(?:\.(0|[1-9][0-9]*))?(?:\.(0|[1-9][0-9]*))?$")
 _MAX_VERSION_COMPONENT_DIGITS = 4300
 _LINKED_ISSUE_RE = re.compile(
@@ -78,14 +81,227 @@ def normalize_login(login: str) -> str:
 
 
 def _clean_version(raw: str) -> str:
-    return raw.strip("`.,;:()[]")
+    version = raw.strip("`.,;:()[]")
+    if len(version) > 1 and version[0] in "vV" and version[1].isdigit():
+        version = version[1:]
+    return version
+
+
+def _inline_code_spans(text: str) -> tuple[tuple[int, int], ...]:
+    runs_list: list[tuple[int, int, int, bool]] = []
+    for match in re.finditer(r"`+", text):
+        slash_start = match.start()
+        while slash_start and text[slash_start - 1] == "\\":
+            slash_start -= 1
+        runs_list.append(
+            (
+                match.start(),
+                match.end(),
+                match.end() - match.start(),
+                (match.start() - slash_start) % 2 == 1,
+            )
+        )
+    runs = tuple(runs_list)
+    next_runs: list[int | None] = [None] * len(runs)
+    nearest_by_length: dict[int, int] = {}
+    for index in range(len(runs) - 1, -1, -1):
+        next_runs[index] = nearest_by_length.get(runs[index][2])
+        nearest_by_length[runs[index][2]] = index
+
+    spans: list[tuple[int, int]] = []
+    index = 0
+    while index < len(runs):
+        if runs[index][3]:
+            index += 1
+            continue
+        closing = next_runs[index]
+        if closing is None:
+            index += 1
+            continue
+        spans.append((runs[index][0], runs[closing][1]))
+        index = closing + 1
+    return tuple(spans)
+
+
+def _outside_details(text: str) -> str:
+    visible_lines: list[str] = []
+    fence_char = ""
+    fence_length = 0
+    fence_base_indent = 0
+    list_content_indents: list[int] = []
+    for line in text.splitlines(keepends=True):
+        line_text = line.rstrip("\r\n")
+        indent_match = re.match(r"[ \t]*", line_text)
+        indent_text = indent_match.group(0)
+        indent = len(indent_text.expandtabs(4))
+        line_content = line_text[len(indent_text):]
+        inside_fence = bool(fence_char)
+        if fence_char:
+            closing_indent = indent - fence_base_indent
+            closing = (
+                re.fullmatch(rf"{re.escape(fence_char)}{{{fence_length},}}[ \t]*", line_content)
+                if 0 <= closing_indent <= 3
+                else None
+            )
+            if closing:
+                fence_char = ""
+                fence_length = 0
+                fence_base_indent = 0
+        else:
+            if line_text.strip():
+                while list_content_indents and list_content_indents[-1] > indent:
+                    list_content_indents.pop()
+            content_indent = next(
+                (value for value in reversed(list_content_indents) if value <= indent),
+                None,
+            )
+            opening_allowed = (
+                indent <= 3
+                if content_indent is None
+                else 0 <= indent - content_indent <= 3
+            )
+            opening = re.match(r"(`{3,}|~{3,})(.*)$", line_content) if opening_allowed else None
+            if opening and (opening.group(1)[0] != "`" or "`" not in opening.group(2)):
+                fence_char = opening.group(1)[0]
+                fence_length = len(opening.group(1))
+                fence_base_indent = content_indent or 0
+                inside_fence = True
+            else:
+                list_marker = re.match(r"(?:[-+*]|\d+[.)])([ \t]+)", line_content)
+                if list_marker and (indent <= 3 or content_indent is not None):
+                    content_indent = indent
+                    for char in list_marker.group(0):
+                        content_indent += 4 - content_indent % 4 if char == "\t" else 1
+                    list_content_indents.append(content_indent)
+                    indented_code = False
+                else:
+                    indented_code = (
+                        indent >= (content_indent + 4 if content_indent is not None else 4)
+                    )
+        if inside_fence or (not fence_char and indented_code):
+            visible_lines.append("".join("\n" if char == "\n" else "\r" if char == "\r" else " " for char in line))
+        else:
+            visible_lines.append(line)
+    visible_text = "".join(visible_lines)
+
+    code_spans = _inline_code_spans(visible_text)
+    comment_spans: list[tuple[int, int]] = []
+    code_span_index = 0
+    for comment in _HTML_COMMENT_RE.finditer(visible_text):
+        while code_span_index < len(code_spans) and code_spans[code_span_index][1] <= comment.start():
+            code_span_index += 1
+        if code_span_index < len(code_spans) and code_spans[code_span_index][0] <= comment.start() < code_spans[code_span_index][1]:
+            continue
+        comment_spans.append(comment.span())
+    if comment_spans:
+        visible_chars = list(visible_text)
+        for start, end in comment_spans:
+            for index in range(start, end):
+                if visible_chars[index] not in "\r\n":
+                    visible_chars[index] = " "
+        visible_text = "".join(visible_chars)
+
+    pieces: list[str] = []
+    depth = 0
+    start = 0
+    inline_code_spans = iter(_inline_code_spans(visible_text))
+    inline_code_span = next(inline_code_spans, None)
+    for match in _DETAILS_TAG_RE.finditer(visible_text):
+        while inline_code_span and inline_code_span[1] <= match.start():
+            inline_code_span = next(inline_code_spans, None)
+        if inline_code_span and inline_code_span[0] <= match.start() < inline_code_span[1]:
+            continue
+        if match.group(0).rstrip().endswith("/>"):
+            continue
+        if match.group("closing"):
+            if depth:
+                depth -= 1
+                if not depth:
+                    start = match.end()
+        elif not depth:
+            pieces.append(visible_text[start:match.start()])
+            depth += 1
+        else:
+            depth += 1
+    if not depth:
+        pieces.append(visible_text[start:])
+    return "".join(pieces)
+
+
+def _table_cells(line: str) -> tuple[str, ...]:
+    cells = line.strip().split("|")
+    if cells and not cells[0].strip():
+        cells.pop(0)
+    if cells and not cells[-1].strip():
+        cells.pop()
+    if len(cells) != 3:
+        return ()
+    return tuple(cell.strip() for cell in cells)
+
+
+def _package_table_rows(text: str) -> tuple[tuple[str, str, str], ...]:
+    packages: list[tuple[str, str, str]] = []
+    lines = text.splitlines()
+    line_starts: list[int] = []
+    offset = 0
+    for line in text.splitlines(keepends=True):
+        line_starts.append(offset)
+        offset += len(line)
+    multiline_code_spans = tuple(
+        span for span in _inline_code_spans(text) if len(text[span[0]:span[1]].splitlines()) > 1
+    )
+    inline_code_lines: set[int] = set()
+    span_index = 0
+    for line_index, line_start in enumerate(line_starts):
+        while span_index < len(multiline_code_spans) and multiline_code_spans[span_index][1] <= line_start:
+            span_index += 1
+        if span_index < len(multiline_code_spans):
+            span_start, span_end = multiline_code_spans[span_index]
+            if span_start <= line_start < span_end:
+                inline_code_lines.add(line_index)
+    index = 0
+    while index < len(lines):
+        if index in inline_code_lines:
+            index += 1
+            continue
+        if tuple(cell.casefold() for cell in _table_cells(lines[index])) != ("package", "from", "to"):
+            index += 1
+            continue
+        index += 1
+        while index < len(lines):
+            if index in inline_code_lines:
+                break
+            cells = _table_cells(lines[index])
+            if not cells:
+                break
+            if all(re.fullmatch(r":?-{3,}:?", cell) for cell in cells):
+                index += 1
+                continue
+            raw_pkg = cells[0].strip("` ")
+            link = re.fullmatch(r"\[([^\]]+)\]\([^)]+\)", raw_pkg)
+            pkg = (link.group(1) if link else raw_pkg).strip("` ")
+            old = _clean_version(cells[1])
+            new = _clean_version(cells[2])
+            if pkg and old and new:
+                packages.append((pkg, old, new))
+            index += 1
+        index += 1
+    return tuple(packages)
 
 
 def _extract_packages(title: str, body: str) -> tuple[tuple[str, str, str], ...]:
     found: list[tuple[str, str, str]] = []
     seen: set[tuple[str, str, str]] = set()
-    for text in (title or "", body or ""):
+    for text in (title or "", _outside_details(body or "")):
+        inline_code_spans = _inline_code_spans(text)
+        span_index = 0
         for match in _BUMP_RE.finditer(text):
+            while span_index < len(inline_code_spans) and inline_code_spans[span_index][1] <= match.start():
+                span_index += 1
+            if span_index < len(inline_code_spans):
+                start, end = inline_code_spans[span_index]
+                if start <= match.start() and match.end() <= end:
+                    continue
             pkg = (match.group("pkg_bt") or match.group("pkg_md") or match.group("pkg_plain") or "").strip()
             old = _clean_version(match.group("old"))
             new = _clean_version(match.group("new"))
@@ -95,7 +311,14 @@ def _extract_packages(title: str, body: str) -> tuple[tuple[str, str, str], ...]
             if item not in seen:
                 seen.add(item)
                 found.append(item)
+        span_index = 0
         for match in _RENOVATE_ROW_RE.finditer(text):
+            while span_index < len(inline_code_spans) and inline_code_spans[span_index][1] <= match.start():
+                span_index += 1
+            if span_index < len(inline_code_spans):
+                start, end = inline_code_spans[span_index]
+                if start <= match.start() and match.end() <= end:
+                    continue
             pkg = (match.group("pkg_md") or match.group("pkg_plain") or "").strip()
             old = _clean_version(match.group("old"))
             new = _clean_version(match.group("new"))
@@ -105,7 +328,22 @@ def _extract_packages(title: str, body: str) -> tuple[tuple[str, str, str], ...]
             if item not in seen:
                 seen.add(item)
                 found.append(item)
+        for item in _package_table_rows(text):
+            if item not in seen:
+                seen.add(item)
+                found.append(item)
     return tuple(found)
+
+
+def _declares_more_updates(title: str, body: str, package_count: int) -> bool:
+    first_line = (body or "").splitlines()[0] if body else ""
+    found_count = str(package_count)
+    for text in (title or "", first_line):
+        for match in _UPDATE_COUNT_RE.finditer(text):
+            count = match.group("count").lstrip("0") or "0"
+            if len(count) > len(found_count) or (len(count) == len(found_count) and count > found_count):
+                return True
+    return False
 
 
 def _compare_versions(old: str, new: str) -> str:
@@ -157,7 +395,10 @@ def classify_dependency_pr(info: dict, cfg) -> DepInfo:
     title = str(info.get("title") or "")
     body = str(info.get("body") or "")
     packages = _extract_packages(title, body)
-    if packages:
+    package_count = len({name.casefold() for name, _, _ in packages})
+    if _declares_more_updates(title, body, package_count):
+        bump = "unknown"
+    elif packages:
         kinds = [_compare_versions(old, new) for _, old, new in packages]
         bump = max(kinds, key=lambda k: _BUMP_SEVERITY[k])
     else:

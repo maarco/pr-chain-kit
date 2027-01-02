@@ -306,14 +306,35 @@ while True:
         sys.exit(f"STOP: {s['mergeStateStatus']} {s['reviewDecision']}; not green: {waiting}")
     time.sleep(15)
 
-# The merge bot merges an approved, ready, CLEAN PR on its own; merging here too races it
-# ("Merge already in progress"). Wait for the bot, and merge directly only if it has not acted.
-end = time.time() + 240
+
+def settled(s):
+    """GitHub counts an approval, works out the merge state and reruns the readiness check some seconds late (#935)."""
+    if was_draft:
+        identity, conclusion, _ = latest_dod()
+        if identity == pre_ready_dod or not conclusion:
+            return False
+    return (not s["isDraft"] and s.get("reviewDecision") != "REVIEW_REQUIRED"
+            and s["mergeStateStatus"] not in ("UNKNOWN", "BLOCKED"))
+
+
+# A merge bot merges an approved, ready, CLEAN PR on its own; merging here too races it ("Merge already in progress").
+# Where the settings name one, it gets its turn first. Without one, the first settled reading decides.
+start = time.time()
 while True:
     s = state()
-    if s["state"] != "OPEN" or s["headRefOid"] != head or time.time() >= end:
+    waited = time.time() - start
+    if (s["state"] != "OPEN" or s["headRefOid"] != head or waited >= max(240, kit.MERGE_BOT_WAIT)
+            or waited >= kit.MERGE_BOT_WAIT and settled(s)):
         break
-    time.sleep(15)
+    bot_wait_remaining = kit.MERGE_BOT_WAIT - waited
+    time.sleep(min(15, bot_wait_remaining) if bot_wait_remaining > 0 else 15)
+if s["state"] == "OPEN" and s["headRefOid"] == head and s["mergeStateStatus"] == "UNKNOWN":
+    unknown_end = time.time() + 120
+    while time.time() < unknown_end:
+        time.sleep(5)
+        s = state()
+        if s["state"] != "OPEN" or s["headRefOid"] != head or s["mergeStateStatus"] != "UNKNOWN":
+            break
 if s["state"] == "OPEN" and s["headRefOid"] == head:
     review_blocked = s.get("reviewDecision") in ("CHANGES_REQUESTED", "REVIEW_REQUIRED")
     if s["mergeStateStatus"] in ("BEHIND", "DIRTY") and not s.get("isDraft") and not review_blocked:
@@ -326,7 +347,8 @@ if s["state"] == "OPEN" and s["headRefOid"] == head:
         ready_conclusion = conclusion if identity != pre_ready_dod else pre_ready_dod_conclusion
         if not ready_conclusion or ready_conclusion.upper() not in PASSING:
             sys.exit(f"STOP: dod/ready-for-review did not pass after ready: {summary}")
-    print("the merge bot did not merge within 4 min; merging directly")
+    if kit.MERGE_BOT_WAIT:
+        print(f"the merge bot did not merge within {kit.MERGE_BOT_WAIT / 60:g} min; merging directly")
     gh(kit.MERGER, "pr", "merge", number, "-R", REPO, "--merge", "--match-head-commit", head)
     time.sleep(3)
 s = state()

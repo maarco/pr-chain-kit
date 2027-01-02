@@ -22,6 +22,7 @@ import re
 import subprocess
 import sys
 from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -35,6 +36,7 @@ CI_MINUTES = 7.2  # estimate: one CI run on the window
 FIX_MINUTES = 8.4  # estimate: one fix agent run
 FIX_AGENTS = 4
 OPEN_PR_LIMIT = 1000
+RELEASE_HOLD_HOURS = 24
 _ENV = {
     # Abort a stalled HTTP transfer (under 1000 bytes/s for 30 s) instead of waiting on a dead connection (#524).
     "GIT_HTTP_LOW_SPEED_LIMIT": "1000",
@@ -272,8 +274,49 @@ def ready_prs(items: list[dict[str, Any]], required: tuple[str, ...] = (), base:
         and item.get("reviewDecision") == "APPROVED"
         and green(item.get("statusCheckRollup") or [], required)
         and (base is None or item.get("baseRefName") == base)
-        and ("approvedCommits" not in item or item.get("headRefOid") in item["approvedCommits"])
+        and (
+            "approvedCommits" not in item
+            or (
+                item.get("headRefOid") in item["approvedCommits"]
+                and (
+                    "baseRefName" not in item
+                    or item.get("baseRefName") in item.get("approvedBases", ())
+                )
+            )
+        )
     )
+
+
+def active_release_pr(items: list[dict[str, Any]], *, now: datetime | None = None) -> dict[str, Any] | None:
+    """Return the oldest recent open release PR from this repository, if one is holding batches."""
+    current = now or datetime.now(UTC)
+    if current.tzinfo is None:
+        raise TypeError("release hold time must be timezone-aware")
+    cutoff = current.astimezone(UTC) - timedelta(hours=RELEASE_HOLD_HOURS)
+    candidates = []
+    for item in items:
+        branch = item.get("headRefName")
+        if (str(item.get("state", "")).upper() != "OPEN" or item.get("isCrossRepository") is not False
+                or not isinstance(branch, str) or not branch.startswith("release/") or branch == "release/"):
+            continue
+        updated_at = item.get("updatedAt")
+        if not isinstance(updated_at, str):
+            raise TypeError(f"release PR #{item.get('number')} has no update timestamp")
+        try:
+            updated = datetime.fromisoformat(updated_at)
+        except ValueError as exc:
+            raise ValueError(f"release PR #{item.get('number')} has an invalid update timestamp") from exc
+        if updated.tzinfo is None:
+            raise ValueError(f"release PR #{item.get('number')} has no timezone in its update timestamp")
+        if updated.astimezone(UTC) > cutoff:
+            candidates.append(item)
+    return min(candidates, key=lambda item: int(item["number"])) if candidates else None
+
+
+def release_hold_message(pr: dict[str, Any]) -> str:
+    """Explain the release hold on the batch PR."""
+    return (f"Held: release PR #{pr['number']} from {pr['headRefName']} is active. This batch will be retried when "
+            f"that PR merges or closes, or after {RELEASE_HOLD_HOURS} hours without an update.")
 
 
 def verify(repo: Path, base: str, heads: dict[int, str], window: str) -> list[str]:
@@ -424,6 +467,17 @@ def land_window(root: Path, remote: str, repo: str, branch: str, number: int, ch
     if problems:
         print("\n".join(f"not landing #{number}: {p}" for p in problems))
         return 1
+    release_prs = _client_for(repo).prs(
+        state="open", max_pages=10, links=False, max_age=0, limit=OPEN_PR_LIMIT
+    )
+    if len(release_prs) >= OPEN_PR_LIMIT:
+        raise SystemExit(f"open PR list reached the {OPEN_PR_LIMIT}-PR limit; the list may be incomplete")
+    release = active_release_pr(release_prs)
+    if release:
+        note = release_hold_message(release)
+        _gh("pr", "comment", str(number), "--repo", repo, "--body", note)
+        print(f"held #{number}: {note}")
+        return 2
     note = f"Verified: exactly the approved heads of {', '.join(f'#{n}' for n in sorted(heads))} merged onto {branch}."
     _gh("pr", "review", str(number), "--repo", repo, "--approve", "--body", note)
     refused = None
@@ -485,10 +539,41 @@ def _gh_open_prs(repo: str) -> list[dict[str, Any]]:
         if item.get("reviewDecision") == "APPROVED" and not item.get("isDraft"):
             reviews = client.get_pages(
                 f"repos/{repo}/pulls/{item['number']}/reviews?per_page=100",
-                max_pages=10, max_age=600,
-                project=lambda body: [{"state": row.get("state"), "commit_id": row.get("commit_id")} for row in body],
+                max_pages=10, max_age=0,
+                project=lambda body: [{"state": row.get("state"), "commit_id": row.get("commit_id"),
+                                       "submitted_at": row.get("submitted_at")} for row in body],
             )
-            item["approvedCommits"] = [row["commit_id"] for row in reviews if row.get("state") == "APPROVED"]
+            base_changes = client.get_pages(
+                f"repos/{repo}/issues/{item['number']}/timeline?per_page=100",
+                max_pages=10,
+                max_age=0,
+                project=lambda body: [row.get("created_at") for row in body if row.get("event") == "base_ref_changed"],
+            )
+            latest_base_change = max(
+                (
+                    stamp
+                    for stamp in (
+                        row.get("created_at") if isinstance(row, dict) else row for row in base_changes
+                    )
+                    if isinstance(stamp, str)
+                ),
+                default=None,
+            )
+            approved = [
+                row
+                for row in reviews
+                if row.get("state") == "APPROVED"
+                and (
+                    latest_base_change is None
+                    or (isinstance(row.get("submitted_at"), str) and row["submitted_at"] > latest_base_change)
+                )
+            ]
+            item["approvedCommits"] = [row["commit_id"] for row in approved]
+            item["approvedBases"] = (
+                [item["baseRefName"]]
+                if item.get("baseRefName") and item.get("headRefOid") in item["approvedCommits"]
+                else []
+            )
     return items
 
 

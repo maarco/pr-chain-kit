@@ -16,6 +16,7 @@ import statistics
 import subprocess
 import time
 from collections import Counter, defaultdict
+from datetime import datetime
 from pathlib import Path
 
 FOLLOWUP_DAYS = 14  # a fix commit on main this soon after a merge, touching the PR's files, counts as a follow-up (guess)
@@ -24,7 +25,13 @@ DAY = 86400
 
 
 def _epoch(ts):
-    """Ledger rows carry local wall-clock time (time.strftime, no zone). mktime reads it in this machine's zone."""
+    """Read offset-aware agent timestamps and legacy local wall-clock ledger timestamps."""
+    try:
+        parsed = datetime.fromisoformat(ts)
+        if parsed.tzinfo is not None:
+            return parsed.timestamp()
+    except (TypeError, ValueError, OverflowError, OSError):
+        pass
     try:
         return time.mktime(time.strptime(ts, "%Y-%m-%dT%H:%M:%S"))
     except (TypeError, ValueError, OverflowError):
@@ -174,13 +181,13 @@ def build(rows, states=None, commits=None, since=None):
                         agent_secs += secs
                 except (TypeError, ValueError, OverflowError):
                     continue
-        first = next((_epoch(r.get("ts")) for r in rs if _epoch(r.get("ts"))), None)
+        first = next((_epoch(r.get("ts")) for r in rs if _epoch(r.get("ts")) is not None), None)
         end = _epoch(final[n].get("ts"))
         merged.append({
             "pr": n,
             "review_rounds": len(reviews),
             "agent_min": round(agent_secs / 60, 1),
-            "wall_min": round((end - first) / 60, 1) if first and end else None,
+            "wall_min": round((end - first) / 60, 1) if first is not None and end is not None else None,
             "rests": sum(1 for r in rs if r.get("stage") == "end" and r.get("status") == "RESTING"),
         })
 
@@ -423,7 +430,8 @@ def project_rows(rows, *, since=None):
         secs = row.get("secs")
         result.append({
             "issue": issue, "pr": pr if pr is not None else "unknown",
-            "size": "unknown", "model": row.get("model") or "unknown", "role": row.get("role") or "unknown",
+            "size": "unknown", "model": str(row.get("model") or "unknown"),
+            "role": str(row.get("role") or "unknown"),
             "effort_actual_seconds": secs if valid_number(secs) else "unknown",
             "effort_estimate_seconds": "unknown", "cost_actual_usd": actual_cost if valid_number(actual_cost) else "unknown",
             "cost_estimate_usd": "unknown", "cost_status": "known" if valid_number(actual_cost) else "unknown",

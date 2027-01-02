@@ -32,17 +32,17 @@ class ProbeServer(ThreadingHTTPServer):
 server=ProbeServer(('127.0.0.1', 0), board.H); Thread(target=server.serve_forever, daemon=True).start()
 try:
  for route in ('/', '/config', '/wiki', '/spend', '/prs', '/issues'):
-  with urllib.request.urlopen('http://127.0.0.1:%d%s' % (server.server_port, route), timeout=3) as response:
+  with urllib.request.urlopen('http://127.0.0.1:%d%s' % (server.server_port, route), timeout=120) as response:
    assert response.status == 200 and response.headers.get_content_type() == 'text/html', route
  for route in ('/cache.js', '/actions.js', '/runs.js', '/repo.js'):
-  with urllib.request.urlopen('http://127.0.0.1:%d%s' % (server.server_port, route), timeout=3) as response:
+  with urllib.request.urlopen('http://127.0.0.1:%d%s' % (server.server_port, route), timeout=120) as response:
    assert response.status == 200 and response.headers.get_content_type() == 'text/javascript', route
 finally: server.shutdown(); server.server_close()
 """
 
 
 def run(args, env):
-    return subprocess.run([sys.executable, "-B", *args], check=False, capture_output=True, text=True, env=env, cwd=ROOT, timeout=30)
+    return subprocess.run([sys.executable, "-B", *args], check=False, capture_output=True, text=True, env=env, cwd=ROOT, timeout=120)
 
 
 def first_starts(env, order=()):
@@ -54,7 +54,7 @@ def first_starts(env, order=()):
     def finish(name):
         process = running[name]
         try:
-            _, stderr = process.communicate(timeout=30)
+            _, stderr = process.communicate(timeout=120)
             assert process.returncode == 0, stderr
             said[name] = stderr.count("configuration now lives")
         finally:

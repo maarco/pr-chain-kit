@@ -69,7 +69,7 @@ class DrainEndsTests(unittest.TestCase):
             loop.STOP = types.SimpleNamespace(exists=lambda: bool(ended) or clock.now > begun + 7200)
             loop.time = types.SimpleNamespace(time=lambda: clock.now, sleep=nap, strftime=lambda *_a: "00:00:00",
                                               localtime=lambda *_a: None, monotonic=lambda: clock.now)
-            loop.shared_activity = types.SimpleNamespace(live_runs=lambda _work: iter(()))
+            loop.shared_activity = types.SimpleNamespace(live_runs=lambda _work: iter(()), is_looking=lambda *_: False)
             loop.nap, loop.poll_budget = nap, lambda: None
             loop.chains_out = lambda: 1 if clock.now < begun + 60 else 0  # one other job still runs for a minute
             loop._reexec_if_selected = lambda **_k: None

@@ -26,6 +26,7 @@ with tempfile.TemporaryDirectory() as tmp:
     (frontend / "package-lock.json").write_text('version one')
     pc.CHECKOUT = checkout
     pc.CFG = SimpleNamespace(ui_frontend_dir="frontend")
+    pc.WORK = base / "work"
     pc.install_hook = lambda *args: None
     pc.log = lambda *args: None
     installs = []

@@ -33,6 +33,8 @@ class BatchLoopTurn(unittest.TestCase):
             both_busy_at = [None]
 
             class Process:
+                pid = 0
+
                 def __init__(self, done=False):
                     self.done = done
                     self.returncode = 0

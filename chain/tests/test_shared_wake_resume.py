@@ -14,7 +14,7 @@ from unittest.mock import Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import shared_steps
-from shared_authority import ClaimLifecycle, ClaimRecord, ResourceIdentity, ResourceKind
+from shared_authority import ClaimLifecycle, ClaimRecord, RefStoreError, ResourceIdentity, ResourceKind
 
 REPO = "sample/example"
 PR = 41
@@ -73,6 +73,32 @@ class SharedWakeResumeTest(unittest.TestCase):
             external_entry="resume",
             external_context={},
         )
+
+    def test_unreadable_checkpoint_ref_keeps_released_claim_unavailable(self):
+        resource = ResourceIdentity(REPO, ResourceKind.PR, PR)
+        snapshot = SimpleNamespace(
+            record=SimpleNamespace(
+                resource=resource,
+                checkpoint_ref="refs/heads/pr-chain-staging/pr-41/generation/run",
+                checkpoint_oid="a" * 40,
+                checkpoint_operation_id="operation",
+            ),
+            oid="claim",
+        )
+        authority = SimpleNamespace(
+            store=SimpleNamespace(
+                repo_path=self.root,
+                read_checkpoint_ref_oid=Mock(side_effect=RefStoreError("remote unavailable"))
+            ),
+            read=Mock(return_value=snapshot),
+        )
+        self.ctx.shared.authority = authority
+        self.ctx.shared.workflow = {}
+        self.pc.log = Mock()
+
+        self.assertFalse(shared_steps._can_restore_claim(self.ctx, snapshot))
+        self.assertIn("remote unavailable", self.ctx.why)
+        self.pc.log.assert_called_once()
 
     def test_missing_capability_park_saves_its_configuration_version(self):
         owner = SimpleNamespace(
@@ -303,6 +329,19 @@ class SharedWakeResumeTest(unittest.TestCase):
             },
         )
 
+    def set_land_checks(self, rollup):
+        self.pc.CHECKS = ("required",)
+        self.pc.kit = SimpleNamespace(
+            PASSING_RESULTS=("SUCCESS", "SKIPPED", "NEUTRAL"),
+            check_results=lambda rows: {
+                row.get("name") or row.get("context"): row.get("conclusion") or row.get("state")
+                for row in rows or ()
+            },
+        )
+        self.pc.pr_checks = Mock(
+            return_value={"headRefOid": OLD_HEAD, "statusCheckRollup": rollup}
+        )
+
     def resume_select(self, satisfied, *, requested=False):
         """shared_select in a resume pass for a PR whose claim is parked on a person's approval."""
         parked, _saved_state = parked_snapshot()
@@ -402,6 +441,7 @@ class SharedWakeResumeTest(unittest.TestCase):
         route = self.select_waiting_human_gate(NEW_HEAD)
 
         self.assertEqual(route, "pr")
+        self.pc.fetch, self.pc.main_only_move = lambda info: None, lambda old, new: False
         self.assertEqual(shared_steps.shared_resume_dispatch(self.ctx, {}), "new_pr")
         self.assertEqual(self.ctx.head, NEW_HEAD)
         self.assertEqual(self.ctx.counts, {})  # new code gets its own rounds (#804)
@@ -437,6 +477,80 @@ class SharedWakeResumeTest(unittest.TestCase):
             )
 
         self.assertEqual(result, (True, True))
+
+    def test_local_saved_state_read_error_is_logged(self):
+        resource = ResourceIdentity(REPO, ResourceKind.PR, PR)
+        snapshot = SimpleNamespace(
+            oid="parked-claim",
+            record=SimpleNamespace(
+                resource=resource,
+                lifecycle=ClaimLifecycle.WAITING,
+                generation="parked-generation",
+                wake_condition="status:WAITING-CI",
+                pending_effect=None,
+            ),
+        )
+        denied_state = SimpleNamespace(
+            exists=lambda: True,
+            read_text=Mock(side_effect=PermissionError("permission denied")),
+        )
+        self.pc.state_path = Mock(return_value=denied_state)
+        self.pc.log = Mock()
+
+        with (
+            patch.object(shared_steps, "_limit_park", return_value=False),
+            patch.object(shared_steps, "_read_remote_checkpoint", return_value=None),
+        ):
+            result = shared_steps._wake_satisfied(
+                self.ctx, {"kind": "pr", "number": PR}, snapshot
+            )
+
+        self.assertEqual(result, (True, False))
+        self.pc.log.assert_called_once()
+        self.assertIn("permission denied", self.pc.log.call_args.args[0])
+
+    def test_human_signal_read_error_is_logged_after_candidate_approval(self):
+        state = {
+            "status": "AWAIT-HUMAN",
+            "gate_head": OLD_HEAD,
+            "gate_at": "2026-12-14T10:00:00Z",
+        }
+        self.state_path.parent.mkdir(parents=True)
+        self.state_path.write_text(json.dumps(state))
+        self.ctx.external_entry = "auto"
+        self.ctx.shared.approved_prs = set()
+        self.pc.HUMAN_LABEL = "human-approved"
+        self.pc.log = Mock()
+        self.pc.human_signal = Mock(return_value=("approved", "2026-12-14T10:01:00Z"))
+        selected = {
+            "kind": "pr",
+            "number": PR,
+            "pr": {"number": PR, "headRefOid": OLD_HEAD, "labels": [{"name": "human-approved"}]},
+        }
+        self.assertTrue(shared_steps._approved_here(self.ctx, selected["pr"]))
+        self.pc.human_signal = Mock(side_effect=TimeoutError("review API timeout"))
+        snapshot = SimpleNamespace(
+            oid="parked-claim",
+            record=SimpleNamespace(
+                resource=ResourceIdentity(REPO, ResourceKind.PR, PR),
+                lifecycle=ClaimLifecycle.WAITING,
+                generation="parked-generation",
+                wake_condition="status:AWAIT-HUMAN",
+                pending_effect=None,
+            ),
+        )
+
+        with (
+            patch.object(shared_steps, "_limit_park", return_value=False),
+            patch.object(shared_steps, "_read_remote_checkpoint", return_value=None),
+            patch.object(shared_steps, "claim_status_mismatch", return_value=None),
+            patch.object(shared_steps, "_clear_checkpoint_mismatch_reason"),
+            patch.object(shared_steps, "_machine_park_wakes", return_value=None),
+        ):
+            self.assertFalse(shared_steps._resting_claim_wake_satisfied(self.ctx, selected, snapshot))
+
+        self.pc.log.assert_called_once()
+        self.assertIn("review API timeout", self.pc.log.call_args.args[0])
 
     def recovery_retry_snapshot(self):
         parked, saved_state = parked_snapshot()
@@ -786,6 +900,112 @@ class SharedWakeResumeTest(unittest.TestCase):
 
         self.assertTrue(allowed)
         self.assertFalse(satisfied)
+
+    def test_land_stopped_wakes_when_a_check_finishes_green_without_a_pr_update(self):
+        parked, saved_state = parked_snapshot(wake_updated_at=UPDATED_AT)
+        remote = self.remote_checkpoint(parked, saved_state)
+        self.set_land_checks(
+            [
+                {
+                    "__typename": "CheckRun",
+                    "name": "required",
+                    "status": "COMPLETED",
+                    "conclusion": "SUCCESS",
+                    "completedAt": "2026-12-14T10:02:00Z",
+                }
+            ]
+        )
+
+        with patch.object(shared_steps, "_read_remote_checkpoint", return_value=remote):
+            allowed, satisfied = shared_steps._wake_satisfied(
+                self.ctx, {"kind": "pr", "number": PR, "requested": False}, parked
+            )
+
+        self.assertTrue(allowed)
+        self.assertTrue(satisfied)
+        self.pc.pr_checks.assert_called_once_with(PR)
+
+    def test_land_stopped_check_wake_needs_a_new_check_and_green_required_checks(self):
+        cases = (
+            (
+                "no newer check",
+                [
+                    {
+                        "__typename": "CheckRun",
+                        "name": "required",
+                        "status": "COMPLETED",
+                        "conclusion": "SUCCESS",
+                        "completedAt": UPDATED_AT,
+                    }
+                ],
+            ),
+            (
+                "required check red",
+                [
+                    {
+                        "__typename": "CheckRun",
+                        "name": "required",
+                        "status": "COMPLETED",
+                        "conclusion": "FAILURE",
+                        "completedAt": "2026-12-14T10:02:00Z",
+                    }
+                ],
+            ),
+            (
+                "required check running",
+                [
+                    {
+                        "__typename": "CheckRun",
+                        "name": "required",
+                        "status": "IN_PROGRESS",
+                        "conclusion": None,
+                    }
+                ],
+            ),
+        )
+        for name, rollup in cases:
+            with self.subTest(name=name):
+                parked, saved_state = parked_snapshot(wake_updated_at=UPDATED_AT)
+                remote = self.remote_checkpoint(parked, saved_state)
+                self.set_land_checks(rollup)
+
+                with patch.object(
+                    shared_steps, "_read_remote_checkpoint", return_value=remote
+                ):
+                    allowed, satisfied = shared_steps._wake_satisfied(
+                        self.ctx,
+                        {"kind": "pr", "number": PR, "requested": False},
+                        parked,
+                    )
+
+                self.assertTrue(allowed)
+                self.assertFalse(satisfied)
+
+    def test_land_stopped_check_wake_respects_the_per_head_landing_limit(self):
+        parked, saved_state = parked_snapshot(
+            land_tries={OLD_HEAD: 3}, wake_updated_at=UPDATED_AT
+        )
+        remote = self.remote_checkpoint(parked, saved_state)
+        self.set_land_checks(
+            [
+                {
+                    "__typename": "CheckRun",
+                    "name": "required",
+                    "status": "COMPLETED",
+                    "conclusion": "SUCCESS",
+                    "completedAt": "2026-12-14T10:02:00Z",
+                }
+            ]
+        )
+
+        with patch.object(shared_steps, "_read_remote_checkpoint", return_value=remote):
+            allowed, satisfied = shared_steps._wake_satisfied(
+                self.ctx, {"kind": "pr", "number": PR, "requested": False}, parked
+            )
+
+        self.assertTrue(allowed)
+        self.assertFalse(satisfied)
+        self.pc.pr_checks.assert_not_called()
 
     def test_historical_remote_checkpoint_without_timestamp_fails_closed_for_update(self):
         parked, saved_state = parked_snapshot(wake_updated_at=None)

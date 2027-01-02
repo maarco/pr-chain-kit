@@ -62,7 +62,7 @@ class PausedVisibility:
 
 sys.modules["shared_visibility"] = SimpleNamespace(Visibility=PausedVisibility)
 owner = SimpleNamespace(kind="pr", authority=None, snapshot=None)
-vctx = SimpleNamespace(pc=SimpleNamespace(DRY=False, log=logs.append), shared=SimpleNamespace(config={"github": {}}))
+vctx = SimpleNamespace(pc=SimpleNamespace(DRY=False, log=logs.append, scrub=str), shared=SimpleNamespace(config={"github": {}}))
 real_visibility(vctx, owner, "complete:g:RECOVERY-RETRY", stage="parked", message="ended")
 assert event_calls == ["complete:g:RECOVERY-RETRY"], event_calls
 

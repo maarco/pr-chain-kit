@@ -49,7 +49,7 @@ class CheckpointIndexRefreshTests(unittest.TestCase):
         before = index.read_bytes()
         again = self.capture(self.restored)
         self.assertEqual(index.read_bytes(), before)
-        self.assertEqual(git(self.repo, "show", f"{again.commit_oid}:working/package.json"), "build stamp")
+        self.assertEqual(git(self.repo, "show", f"{again.commit_oid}^2:package.json"), "build stamp")
 
     def test_an_unchanged_file_with_a_stale_timestamp_is_not_a_change(self):
         limits = {"max_file_bytes": 100, "max_total_bytes": 1000}  # large.bin is over the limit, and nobody changed it

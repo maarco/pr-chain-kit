@@ -50,7 +50,7 @@ def observe(details, *, read=_read, env=None):
             continue
         if matches_publisher(row, details):
             matches.append(row)
-    return _receipt_url(matches[0]["html_url"], details) if len(matches) == 1 else Unknown
+    return _receipt_url(matches[0]["html_url"], details) if matches else Unknown
 
 
 def publish(publisher, args, send, *, repo, operation_id, app_slug=None, env=None, read=_read):
@@ -82,7 +82,7 @@ def publish(publisher, args, send, *, repo, operation_id, app_slug=None, env=Non
         raise ValueError("a shared comment or issue requires one explicit body")
     body = contents[0]
     digest = sha256(json.dumps([repo, group, action, number, operation_id, body]).encode()).hexdigest()
-    details = {"repository": repo, "action": action, "number": number,
+    details = {"repository": repo, "action": action, "number": number, "body": body,
                "marker": f"<!-- pr-chain-publication:{digest} -->"}
     if app_slug:
         details["app_slug"] = app_slug

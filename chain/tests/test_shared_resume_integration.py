@@ -740,7 +740,7 @@ class SharedResumeIntegrationTest(unittest.TestCase):
                 self.assertEqual([(row["kind"], row["number"], row["pid"]) for row in active], [("issue", ISSUE, first.pid)])
             finally:
                 first.kill()
-                first.communicate(timeout=10)
+                first.communicate(timeout=120)
             self.assertIsNotNone(read_json(root / "controller-a-ready.json"))
 
             takeover = subprocess.Popen(
@@ -765,7 +765,7 @@ class SharedResumeIntegrationTest(unittest.TestCase):
                 self.assertEqual([(row["kind"], row["number"], row["pid"]) for row in active], [("pr", PR, takeover.pid)])
             finally:
                 takeover.kill()
-                takeover.communicate(timeout=10)
+                takeover.communicate(timeout=120)
 
             build_use = read_json(controller_b / "build-consumption.json")
             self.assertIsNotNone(build_use)

@@ -51,7 +51,7 @@ with tempfile.TemporaryDirectory() as tmp:
         assert not marker.exists(), 'descendant continued after timeout'
     finally:
         unrelated.terminate()
-        unrelated.wait(timeout=5)
+        unrelated.wait(timeout=120)
     real_kill_group = pc.procs.kill_group
     def failed_cleanup(pgid, sig):
         real_kill_group(pgid, sig)

@@ -369,7 +369,10 @@ def _activate(root: Path, version: str) -> None:
             pass
 
 
-CONTROL_MODULES = ("agent_mailbox.py", "agent_registry.py", "agent_scope.py", "agent_scope_exec.py", "controlled_agent.py", "agent_control_cli.py")
+CONTROL_MODULES = (
+    "agent_mailbox.py", "agent_registry.py", "agent_scope.py", "agent_scope_exec.py",
+    "controlled_agent.py", "agent_control_cli.py", "issue_branches.py",
+)
 
 
 def _validate_files(release: Path, expected: str) -> None:
@@ -382,6 +385,7 @@ def _validate_files(release: Path, expected: str) -> None:
                 release / "chain" / "board_actions.py", release / "chain" / "board" / "cache.js",
                 release / "chain" / "board" / "actions.js", release / "chain" / "board" / "runs.js",
                 release / "chain" / "board" / "repo.js",
+                release / "chain" / "doctor_report.py",
                 *(release / "chain" / name for name in CONTROL_MODULES))
     missing = [str(p.relative_to(release)) for p in required if not p.is_file()]
     if missing:
@@ -859,7 +863,10 @@ def complete_upgrade_if_drained(
     extra_active: int = 0,
     repo_slug: str | None = None,
 ) -> dict | None:
-    """Activate a requested upgrade once the requesting repo's live loops have drained."""
+    """Activate a requested upgrade once the requesting repo's live loops have drained.
+
+    One that a loop asked for by itself has no config change, so it waits for no job: each runs from its own release (#949).
+    """
     root = _managed_root(root)
     lock_path = root / "state" / "update.lock"
     lock_path.parent.mkdir(parents=True, exist_ok=True)
@@ -879,7 +886,7 @@ def complete_upgrade_if_drained(
             _write_json_atomic(_request_path(root), req)
             return {"state": "done", "installed_version": installed, "previous_version": installed}
         active = total_active_chains(root, repo_slug=drain_slug) + max(0, int(extra_active))
-        if active > 0:
+        if active > 0 and req.get("requested_by") != "auto":
             return {"state": "draining", "active_chains": active, "target_version": target}
         final = root / "releases" / target
         cur_status = _read_json(_status_path(root)) or {
@@ -923,9 +930,9 @@ def complete_upgrade_if_drained(
             return {"state": "failed", "error": str(exc), "target_version": target}
 
 
-def loop_restart_target(root: Path | None, release: Path, *, idle: bool) -> Path | None:
-    """Select a newly activated release for an idle loop to adopt before starting more work."""
-    if root is None or not idle:
+def loop_restart_target(root: Path | None, release: Path) -> Path | None:
+    """Select a newly activated release for a loop to adopt before starting more work."""
+    if root is None:
         return None
     selected = (root / "current").resolve()
     return selected if selected != release.resolve() else None

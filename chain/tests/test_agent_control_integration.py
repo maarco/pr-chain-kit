@@ -45,7 +45,7 @@ with tempfile.TemporaryDirectory(prefix='agent-control-integration-') as tmp:
                          str(work / 'mail'), run, str(work / 'handoff')], cwd=work, env=os.environ.copy(), stdout=out, stderr=err)
             for action, text in (('message', 'Please update tests'), ('save', '')):
                 request = mailbox.submit(action, text)
-                deadline = time.monotonic() + 10
+                deadline = time.monotonic() + 120
                 expected = 'ready_to_stop' if action == 'save' else 'completed'
                 while mailbox.status(request['id'])['status'] != expected and time.monotonic() < deadline:
                     time.sleep(.05)

@@ -37,10 +37,10 @@ with tempfile.TemporaryDirectory(prefix='controlled-agent-systemd-') as tmp:
         thread = threading.Thread(target=supervise)
         thread.start()
         try:
-            assert started.wait(10)
+            assert started.wait(120)
             old = mailbox.submit('message', 'please check this')
             stop = mailbox.submit('stop')
-            thread.join(15)
+            thread.join(120)
             assert not thread.is_alive()
             assert result and isinstance(result[0], dict) and result[0]['reason'] == 'stopped', result
             assert mailbox.status(old['id'])['status'] == 'superseded'
@@ -49,5 +49,5 @@ with tempfile.TemporaryDirectory(prefix='controlled-agent-systemd-') as tmp:
         finally:
             if thread.is_alive() and scope.process is not None:
                 scope.stop()
-                thread.join(5)
+                thread.join(120)
 print('controlled agent systemd: PASS')

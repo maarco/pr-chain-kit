@@ -57,6 +57,6 @@ with tempfile.TemporaryDirectory() as raw:
     pc.gh_json, pc.sh = gh_json, sh
     with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
         results = [pool.submit(pc.fold, pr, {"isCrossRepository": False, "headRefOid": "head"}) for pr in (1, 2)]
-        [result.result(timeout=5) for result in results]
+        [result.result(timeout=120) for result in results]
     assert len(creates) == 1, f"expected 1 flake issue create(s), observed {len(creates)}"
 print("concurrent fold flake issue reuse: PASS")

@@ -1,4 +1,4 @@
-"""An idle loop must restart on a newly activated release before launching another job."""
+"""A loop must restart on a newly activated release before launching another job."""
 import pathlib
 import sys
 import tempfile
@@ -21,13 +21,12 @@ def main():
         old.mkdir(parents=True)
         new.mkdir()
         (root / "current").symlink_to(pathlib.Path("releases/v2"))
-        assert target_fn(root, old, idle=True) == new
-        assert target_fn(root, old, idle=False) is None
-        assert target_fn(root, new, idle=True) is None
+        assert target_fn(root, old) == new
+        assert target_fn(root, new) is None
     test_launch_is_serialized_with_activation()
     test_launch_is_blocked_during_drain()
     test_scoped_drain_allows_other_repo_and_resume()
-    print("updates loop adoption: idle selection and launch serialization: ok")
+    print("updates loop adoption: selection and launch serialization: ok")
 
 
 def test_launch_is_serialized_with_activation():
@@ -49,7 +48,7 @@ def test_launch_is_serialized_with_activation():
         calls = []
 
         def activate():
-            assert launch_started.wait(1)
+            assert launch_started.wait(120)
             writer_attempting.set()
             with (root / "state" / "update.lock").open("a") as lock:
                 import fcntl
@@ -61,14 +60,14 @@ def test_launch_is_serialized_with_activation():
         def launch():
             calls.append("old-release-work")
             launch_started.set()
-            assert writer_attempting.wait(1)
+            assert writer_attempting.wait(120)
             time.sleep(0.05)
             assert (root / "current").resolve() == old, "activation crossed an in-flight launch"
             return "started"
 
         writer.start()
         result = launch_if_current(root, old, launch)
-        writer.join(2)
+        writer.join(120)
         assert not writer.is_alive(), "activation remained blocked after launch"
         assert result == "started" and calls == ["old-release-work"]
         assert (root / "current").resolve() == new

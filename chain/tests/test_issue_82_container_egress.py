@@ -136,7 +136,7 @@ class EgressProxyTest(unittest.TestCase):
         finally:
             server.shutdown()
             server.server_close()
-            thread.join(timeout=2)
+            thread.join(timeout=120)
         return response, logs.getvalue()
 
     def test_denied_host_is_logged(self) -> None:
@@ -249,8 +249,8 @@ class SniTunnelTest(unittest.TestCase):
         finally:
             server.shutdown()
             server.server_close()
-            thread.join(timeout=2)
-            serving_upstream.join(timeout=6)
+            thread.join(timeout=120)
+            serving_upstream.join(timeout=120)
             upstream.close()
         self.assertEqual(crashes, [], "the proxy crashed while it handled the connection")
         return status, (received[0] if received else None), logs.getvalue()

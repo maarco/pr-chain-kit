@@ -169,7 +169,7 @@ class BlockedFixerCommits(unittest.TestCase):
         import chain_engine
 
         ctx = SimpleNamespace(pc=SimpleNamespace(LIM={"max_steps": 2}), pr=PR, limits={},
-                              counts=defaultdict(int), a=SimpleNamespace(max_rounds=0))
+                              counts=defaultdict(int), a=SimpleNamespace(max_rounds=0), shared=SimpleNamespace(owner=None))
         chain_steps.init(ctx)
         original_finish = chain_engine._finish
         chain_engine._finish = lambda current, _status, _end: current.why

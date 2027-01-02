@@ -322,6 +322,14 @@ scenario("redesign tried twice already: STUCK, no more agent runs", "STUCK",
 scenario("the redesign agent is blocked: STUCK", "STUCK",
          pre_state=dict(status="RESTING", head="h0", reviewed_head="h0", last_verdict="FAIL", rest_total=6), pre_files=old,
          reviews=[], fixes=["fixer said BLOCKED the class needs a product decision"])
+# #1034: a pause leaves an unreviewed fix behind, so the count of failed reviews decides right after the next one fails
+for failed, brief in ((8, "redesign.md"), (7, None)):
+    pc.LEDGER.write_text((json.dumps({"pr": 1, "stage": "verdict", "kind": "review", "verdict": "FAIL"}) + "\n") * failed)
+    scenario(f"paused with an unreviewed fix, then failed review {failed} in a row: {brief or 'the fixer'}, review, audit, merge", "MERGED",
+             pre_state={"status": "RESTING", "head": "h0", "reviewed_head": "h9", "last_verdict": "FAIL", "rest_total": 2}, pre_files=old,
+             reviews=[("review", "FAIL"), R, G], fixes=["OK"])
+    check(f"{failed} failed reviews in a row: the brief of the first fix", [kw.get("prompt") for kw in FIXKW], [brief])
+pc.LEDGER.unlink()
 # STUCK means this head is unfixable as designed, not that the PR is cursed: a real new push lifts it
 scenario("STUCK at an old head: a real new push lifts it, then review, gate, merge", "MERGED",
          pre_state=dict(status="STUCK", head="h9", stuck_head="h9", rest_total=6, redesigns=2), pre_files=old)
@@ -522,6 +530,7 @@ real.kit.CHECKS = saved_checks
 reran = []
 real.DRY = False
 real.sh = lambda *c, **k: (reran.append(c), types.SimpleNamespace(returncode=0, stdout="", stderr=""))[1]
+real.gh_json = lambda *a, **k: {"status": "completed", "conclusion": "failure"}
 real.wait_ci = lambda pr, head, minutes=45: "GREEN"
 real.time = types.SimpleNamespace(**{**{k: getattr(time, k) for k in dir(time) if not k.startswith("_")}, "sleep": lambda s: None})
 shutil.rmtree(real.WORK / "prs" / "6", ignore_errors=True)
@@ -1077,7 +1086,9 @@ reruns17 = []
 g17.sh = lambda *c, **k: (reruns17.append(c[3]), types.SimpleNamespace(returncode=0, stdout="", stderr=""))[1]
 roll = [dict(name="ci/tests", conclusion="CANCELLED", detailsUrl="https://github.com/o/r/actions/runs/77/job/1"),
         dict(name="ci/standards-check", conclusion="SUCCESS"), dict(name="ci/security-scan", conclusion="SUCCESS")]
-g17.gh_json = lambda *a: dict(headRefOid="h40", statusCheckRollup=roll)
+g17.gh_json = lambda *a: ({"status": "completed", "conclusion": "cancelled"}
+                          if len(a) > 1 and "/actions/runs/" in str(a[1])
+                          else {"headRefOid": "h40", "statusCheckRollup": roll})
 g17.FOCUS = g17.WORK / "focus.json"; g17.FOCUS.write_text("[41]"); g17.LIM["prs_at_once"] = 1
 check("cancelled CI: a PR outside the focus is not rerun (it would refill the queue)", (g17.ci_pending(40, "h40"), reruns17), (False, []))
 g17.FOCUS.write_text("[40]")
@@ -1130,7 +1141,7 @@ pushes18 = []
 pc18 = types.SimpleNamespace(finding_key=g18.finding_key,
                               push_ready_review_fix=lambda *args: (pushes18.append(args), ("h2", "pushed"))[1])
 ctx18 = types.SimpleNamespace(pc=pc18, pr=18, a=types.SimpleNamespace(fix_model="model"),
-                              counts={"rounds": 2}, vp=tmp / "verdict18.md",
+                              counts={"rounds": 2}, vp=tmp / "verdict18.md", src="review replaced by red CI",
                               prev_key=g18.finding_key("PASS\nhead head\n"), head="head", fixed_in=fixdir18, why="")
 check("same_findings: a completed review-fix is validated and ends the repeated-finding lap",
       (steps18.same_findings(ctx18, {}), pushes18, ctx18.why.startswith("the same findings came back")),

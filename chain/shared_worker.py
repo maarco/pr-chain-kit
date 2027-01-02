@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import fcntl
 import ctypes
+import errno
 import hashlib
 import json
 import os
@@ -57,6 +58,7 @@ _CONTROLLER_NAMES = frozenset({
     "control-handoff.md", "shared-owner.json", "publisher.json", "worker-state.json", "checkpoint-state.json",
     "screenshot-evidence.json", ".read-only-review.json", ".readonly-review.json",
 })
+_WORKER_DOCKER_CLEANUP_TIMEOUT = 8
 
 
 def _run(args: Sequence[str], *, cwd: Path | None = None, data: bytes | None = None,
@@ -122,7 +124,18 @@ def _copy_tree(source: Path, destination: Path, *, ignore_git: bool = False,
         elif child.is_dir():
             _copy_tree(child, target, ignore_git=ignore_git, exclude_controller=exclude_controller)
         elif child.is_file():
-            shutil.copy2(child, target, follow_symlinks=False)
+            # Not copy2: it sets the old read time too, and macOS deletes such files from its temporary folder every night (#929).
+            shutil.copy(child, target, follow_symlinks=False)
+            source_stat = child.stat()
+            # Keep the metadata copy2 preserves without restoring its stale access time.
+            shutil._copyxattr(child, target, follow_symlinks=False)
+            os.utime(target, ns=(time.time_ns(), source_stat.st_mtime_ns))
+            if hasattr(os, "chflags") and hasattr(source_stat, "st_flags"):
+                try:
+                    os.chflags(target, source_stat.st_flags)
+                except OSError as error:
+                    if error.errno not in (errno.EOPNOTSUPP, errno.ENOTSUP):
+                        raise
         else:
             raise WorkerIsolationError(f"unsupported special file in worker input: {child}")
 
@@ -387,11 +400,192 @@ def _legacy_worker_active(folder: Path) -> bool:
     return True
 
 
+def _worker_container_mounts():
+    """Return Docker container IDs and bind-mount sources when the local CLI answers."""
+    runtime = shutil.which("docker")
+    if runtime is None:
+        return None
+    env = _docker_runtime_environment(runtime)
+    host_override = env.get("DOCKER_HOST")
+    selected_context = env.get("DOCKER_CONTEXT")
+    if host_override is not None:
+        try:
+            _local_docker_socket(host_override)
+        except WorkerIsolationError:
+            return None
+    if selected_context is not None:
+        if (not selected_context or selected_context.startswith("-")
+                or any(character.isspace() for character in selected_context)):
+            return None
+        context_args = [selected_context]
+    elif host_override is None:
+        context_args = []
+    else:
+        context_args = None
+    if context_args is None:
+        host = host_override
+    else:
+        context_env = dict(env)
+        context_env.pop("DOCKER_HOST", None)
+        context_env.pop("DOCKER_CONTEXT", None)
+        try:
+            inspected_context = subprocess.run(
+                [runtime, "context", "inspect", "--format", "{{.Endpoints.docker.Host}}", *context_args],
+                env=context_env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                timeout=_WORKER_DOCKER_CLEANUP_TIMEOUT, check=False, encoding="utf-8", errors="replace",
+            )
+        except (OSError, subprocess.TimeoutExpired):
+            return None
+        host = inspected_context.stdout.strip() if inspected_context.returncode == 0 else ""
+    if not host:
+        return None
+    try:
+        _local_docker_socket(host)
+    except WorkerIsolationError:
+        return None
+    env.pop("DOCKER_CONTEXT", None)
+    env["DOCKER_HOST"] = host
+    try:
+        listed = subprocess.run(
+            [runtime, "ps", "-aq"], env=env, stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=_WORKER_DOCKER_CLEANUP_TIMEOUT, check=False,
+            encoding="utf-8", errors="replace",
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    if listed.returncode:
+        return None
+
+    # Docker Desktop shows /Users/x as /host_mnt/Users/x. Where that folder really exists, the name is a real path.
+    desktop = "" if os.path.isdir("/host_mnt") else "/host_mnt"
+    containers = []
+    container_ids = [container_id.strip() for container_id in listed.stdout.splitlines() if container_id.strip()]
+    for start in range(0, len(container_ids), 128):
+        batch = container_ids[start:start + 128]
+        try:
+            inspected = subprocess.run(
+                [runtime, "inspect", "--format", "{{.Id}}\t{{json .Mounts}}", *batch],
+                env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                timeout=_WORKER_DOCKER_CLEANUP_TIMEOUT, check=False, encoding="utf-8", errors="replace",
+            )
+        except (OSError, subprocess.TimeoutExpired):
+            return None
+        # Docker fails when one of them has just been removed, and still prints all the others.
+        for line in inspected.stdout.splitlines():
+            container_id, separator, mounts_json = line.partition("\t")
+            if not container_id or not separator:
+                continue
+            try:
+                mounts = json.loads(mounts_json)
+            except (TypeError, ValueError):
+                continue
+            if not isinstance(mounts, list):
+                continue
+            sources = []
+            for mount in mounts:
+                if not (isinstance(mount, dict) and mount.get("Type") == "bind"
+                        and isinstance(mount.get("Source"), str)):
+                    continue
+                source = mount["Source"]
+                if desktop and source.startswith(f"{desktop}/"):
+                    source = source[len(desktop):]
+                sources.append(source)
+            if sources:
+                containers.append((container_id, sources))
+    return runtime, env, containers
+
+
+def _path_is_within(source: str, folder: Path) -> bool:
+    try:
+        path = Path(source)
+        root = folder.resolve(strict=False)
+        if not path.is_absolute():
+            return False
+        path = path.resolve(strict=False)
+    except (OSError, RuntimeError):
+        return False
+    return path == root or root in path.parents
+
+
+def _worker_root_from_source(source: str, parent: Path) -> Path | None:
+    try:
+        path = Path(source)
+        if not path.is_absolute():
+            return None
+        path = path.resolve(strict=False)
+        parent = parent.resolve(strict=False)
+    except (OSError, RuntimeError):
+        return None
+    root = path
+    while root != root.parent:
+        if root.parent == parent and root.name.startswith("pr-chain-worker-"):
+            return root
+        root = root.parent
+    return None
+
+
+def _remove_worker_container(runtime: str, env: Mapping[str, str], container_id: str) -> bool:
+    """Remove one container. False: Docker gave no answer, so do not ask it again now."""
+    answered = True
+    try:
+        result = subprocess.run(
+            [runtime, "rm", "-f", container_id], env=dict(env), stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            timeout=_WORKER_DOCKER_CLEANUP_TIMEOUT, check=False,
+        )
+        status = "removed" if result.returncode == 0 else "removal failed"
+    except (OSError, subprocess.TimeoutExpired):
+        status, answered = "removal failed", False
+    try:
+        print(f"worker container {container_id}: {status}", file=sys.stderr)
+    except (OSError, ValueError):
+        pass
+    return answered
+
+
+def _remove_worker_containers(folder: Path, result) -> None:
+    if result is None:
+        return
+    runtime, env, containers = result
+    for container_id, sources in list(containers):
+        if any(_path_is_within(source, folder) for source in sources):
+            if not _remove_worker_container(runtime, env, container_id):
+                containers.clear()  # the next startup sweep finds them by their missing folder
+                return
+            containers.remove((container_id, sources))
+
+
+def _sweep_orphaned_worker_containers(parent: Path, result) -> None:
+    if result is None:
+        return
+    runtime, env, containers = result
+    for container_id, sources in list(containers):
+        roots = (_worker_root_from_source(source, parent) for source in sources)
+        orphaned = False
+        for root in roots:
+            if root is None:
+                continue
+            try:
+                root.stat()
+            except FileNotFoundError:
+                orphaned = True
+                break
+            except OSError:
+                continue
+        if orphaned:
+            if not _remove_worker_container(runtime, env, container_id):
+                containers.clear()  # the next startup sweep finds them by their missing folder
+                return
+            containers.remove((container_id, sources))
+
+
 def _sweep_dead_workers(parent: Path) -> None:
     """Remove worker folders whose process is gone. A killed process never removes its own (#659).
 
     A folder without a lock is still being made, or an older version made it: it goes after a day without a change inside.
     """
+    container_mounts = _worker_container_mounts()
+    _sweep_orphaned_worker_containers(parent, container_mounts)
     for old in parent.glob("pr-chain-worker-*"):
         try:
             info = old.lstat()
@@ -411,10 +605,12 @@ def _sweep_dead_workers(parent: Path) -> None:
                             pending.append(entry)
                 if (time.time() - latest_change > 24 * 60 * 60
                         and not _legacy_worker_active(old)):
+                    _remove_worker_containers(old, container_mounts)
                     shutil.rmtree(old, ignore_errors=True)
                 continue
             with handle:
                 fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                _remove_worker_containers(old, container_mounts)
                 shutil.rmtree(old, ignore_errors=True)
         except OSError:  # held by a live worker, or another sweep got there first
             continue
@@ -612,6 +808,9 @@ def _validate_worker_commit_history(
                 try:
                     checkpoint._check_content(relative, mode, data, max_file_bytes, before)
                 except Exception as exc:
+                    if (isinstance(exc, checkpoint.CheckpointPolicyError)
+                            and str(exc).startswith("secret-like content blocks checkpoint capture:")):
+                        raise WorkerIsolationError(f"worker committed secret-like content at {relative}") from exc
                     raise WorkerIsolationError(f"worker committed unsafe content at {relative}") from exc
             touched.add(relative)
     return touched
@@ -823,8 +1022,9 @@ class IsolatedCommand:
             raise WorkerIsolationError(f"unsupported shared worker backend: {backend!r}")
         self.backend = backend
         self.bwrap = _require_bwrap() if backend == "bwrap" else None
-        _sweep_dead_workers(Path(tempfile.gettempdir()))
-        self.root = Path(tempfile.mkdtemp(prefix="pr-chain-worker-"))
+        temp_root = "/tmp" if backend == "container" and sys.platform == "darwin" else None
+        _sweep_dead_workers(Path(temp_root or tempfile.gettempdir()))
+        self.root = Path(tempfile.mkdtemp(prefix="pr-chain-worker-", dir=temp_root))
         try:
             self._root_lock = _hold_folder(self.root)
         except BaseException:
@@ -1192,15 +1392,13 @@ class IsolatedCommand:
                 if source.exists() or source.is_symlink():
                     _sync_one(source, root / path, overwrite=overwrite, destination_root=root)
 
-    def changed_outputs(self, original: str | os.PathLike[str], *,
-                        scratch_dirs: Iterable[str] = ()) -> tuple[str, ...]:
-        """List changed/new regular files, ignoring links inside designated scratch directories."""
+    def changed_outputs(self, original: str | os.PathLike[str]) -> tuple[tuple[str, ...], tuple[str, ...]]:
+        """List changed/new regular files, and apart from them the links, which are never followed or copied (#882)."""
         root = Path(original).expanduser().resolve()
         mount = next((item for item in self.mounts if item.writable and item.original == root), None)
         if mount is None:
             raise WorkerIsolationError(f"no writable worker mount for {root}")
-        changed = []
-        scratch_dirs = frozenset(scratch_dirs)
+        changed, links = [], []
         for path in mount.copied.rglob("*"):
             rel = path.relative_to(mount.copied)
             # pytest's own temporary tree is never a stage output (#541).
@@ -1209,9 +1407,8 @@ class IsolatedCommand:
             if "node_modules" in rel.parts:  # an agent's own package install is never a stage output either
                 continue
             if path.is_symlink():
-                if len(rel.parts) > 1 and rel.parts[0] in scratch_dirs:
-                    continue
-                raise WorkerIsolationError(f"worker wrote a symlink in output: {rel}")
+                links.append(rel.as_posix())
+                continue
             if not path.is_file():
                 continue
             previous = root / rel
@@ -1220,7 +1417,7 @@ class IsolatedCommand:
             else:
                 if _file_digest(path) != _file_digest(previous):
                     changed.append(rel.as_posix())
-        return tuple(sorted(changed))
+        return tuple(sorted(changed)), tuple(sorted(links))
 
     @property
     def pass_fds(self) -> tuple[int, ...]:
@@ -1233,10 +1430,13 @@ class IsolatedCommand:
     def close(self) -> None:
         if not self._closed:
             self._closed = True
+            container_mounts = _worker_container_mounts()
             if self.dependency_copy is not None:
                 private, lock = self.dependency_copy
+                _remove_worker_containers(private, container_mounts)
                 shutil.rmtree(private, ignore_errors=True)
                 lock.close()
+            _remove_worker_containers(self.root, container_mounts)
             shutil.rmtree(self.root, ignore_errors=True)
             self._root_lock.close()
 

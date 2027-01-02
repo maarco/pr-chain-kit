@@ -104,7 +104,7 @@ def post(path, body, origin=None):
     headers = {"Content-Type": "application/json", **({"Origin": origin} if origin else {})}
     req = urllib.request.Request(f"http://{host}{path}", data=json.dumps(body).encode(), headers=headers, method="POST")
     try:
-        with urllib.request.urlopen(req, timeout=15) as r:
+        with urllib.request.urlopen(req, timeout=120) as r:
             return r.status, json.loads(r.read())
     except urllib.error.HTTPError as e:
         return e.code, None

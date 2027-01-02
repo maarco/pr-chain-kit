@@ -20,12 +20,14 @@ All loops for an installation serialize check, stage, drain, and activation with
 
 Each managed `pr-chain-loop` writes a heartbeat under `state/loops/<pid>.json` recording its repo slug, release, active chain count, and drain flag (dead PIDs are pruned automatically). When an upgrade is requested — either automatically by a loop when `[updates] enabled = true` for a non-breaking release, from the board's **OK, Drain & Upgrade** dialog, or via `pr-chain updates upgrade` — `state/upgrade-request.json` is written with `state = "draining"` and the requesting repo slug.
 
-While `draining` is active:
+An upgrade that a loop asked for by itself has no config change and waits for nothing: that loop activates it in the same lap, while jobs still run. Each job uses the immutable directory of the release it began with, and claims are shared between computers with different releases anyway (#949).
+
+While a `draining` that a person asked for is active:
 - Loops for the requesting repo stop launching new PR runs and issue builds. Loops for other repos sharing the managed root continue their normal work.
 - The requesting repo's `resume` pass and `batch-step` turn keep running so approved PRs can land during the drain. A `resume` pass that sees the drain ends between two PRs. After `[updates] drain_resume_minutes` (default 20) no new pass starts: two passes overlap, so without that limit one would always run.
 - The operator may cancel the drain before activation begins (`POST /api/updates/cancel` or `pr-chain updates cancel`).
 - Once every live loop for the requesting repo reaches `active_chains == 0` (or immediately when that repo has no active loops), `complete_upgrade_if_drained()` re-probes the config against the staged release, atomically replaces `current`, runs post-activation validation (rolling back on error), and marks the request `done`.
-- Idle loops `os.execv` themselves onto the new `current` release. Managed `pr-chain-board` processes watch `current` in the background, cleanly close their listening socket once the new version is active, and `os.execv` onto the new release with the same port arguments.
+- Every loop `os.execv`s itself onto the new `current` release within one lap, busy or not. It hands its running jobs over (slot, pid, log and position); they stay its children, so it still sees them end. Managed `pr-chain-board` processes watch `current` in the background, cleanly close their listening socket once the new version is active, and `os.execv` onto the new release with the same port arguments.
 - The board drain banner identifies the requesting repo's active-chain count and elapsed drain time.
 
 Old release directories are retained for manual rollback and are never garbage-collected automatically.

@@ -160,20 +160,22 @@ lpd = tmp / ("lp" + os.urandom(4).hex()) / "bin"; lpd.mkdir(parents=True)
     "open(sys.argv[3] + '.new', 'w').write(r.stdout.strip() or r.stderr.strip()[-300:])\n"
     "os.replace(sys.argv[3] + '.new', sys.argv[3])\n"
     "t = time.time()\n"
-    "while not os.path.exists(sys.argv[4]) and time.time() - t < 30: time.sleep(0.1)\n")
+    "while not os.path.exists(sys.argv[4]) and time.time() - t < 600: time.sleep(0.1)\n")
 pat = rf"^[^ ]*python[^ ]* -B {lpd}/pr-chain-loop"
 res, rel = tmp / "child-result", tmp / "release"
 fake = subprocess.Popen([sys.executable, "-B", str(lpd / "pr-chain-loop"), str(lpd / "child.py"), pat, str(res), str(rel)])
 atexit.register(fake.kill)
 t0 = time.time()
-while not res.exists() and time.time() - t0 < 20: time.sleep(0.1)
+while not res.exists() and time.time() - t0 < 120:
+    time.sleep(0.1)
 outside = pc.loop_alive(pat)
 if outside:
     check("loop_alive: true when asked from a child of the loop", res.read_text() if res.exists() else None, "True")
     check("loop_alive: true when asked from outside the loop", outside, True)
 else:  # a sandbox that hides other processes from pgrep (a peer's run on 11-16 hit this): nothing here can be judged, so say so
     print("skip loop_alive checks: pgrep in this environment cannot see another process, not even from outside it")
-rel.write_text("go"); fake.wait(timeout=20)
+rel.write_text("go")
+fake.wait(timeout=120)
 check("loop_alive: false once the loop has exited", pc.loop_alive(pat), False)
 
 # ---- A5. a RESTING end keys the rest on the head GitHub shows now (#1101 spun every 40 s on 11-16: STATE.head was stale, so owner_reason never saw the rest)

@@ -1026,6 +1026,7 @@ def test_generic_batch_landing_refusal_rechecks_threads_before_striking_members(
             patch.object(pc.merge_flow, "verify", lambda *_args: []), \
             patch.multiple(
                 pc, DRY=False, gh_json=api, sh=shell, batch_review_thread_gate=thread_gate,
+                gh_client=lambda: types.SimpleNamespace(prs=lambda **_kwargs: []),
                 land=lambda *_args, **_kwargs: "LAND-FAILED: STOP: BLOCKED", batch_end=close,
                 batch_strikes=lambda *_args, **_kwargs: {"strikes": []}, batch_save=lambda *_args: None,
                 ledger=lambda **_kwargs: None,

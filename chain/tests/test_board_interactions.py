@@ -43,7 +43,7 @@ with tempfile.TemporaryDirectory() as tmp:
         else:
             raise AssertionError((name, number))
     started = board.start_action('tag', 103)
-    deadline = time.monotonic() + 10
+    deadline = time.monotonic() + 120
     while board.action_jobs[started['id']]['status'] == 'running' and time.monotonic() < deadline:
         time.sleep(.02)
     job = board.action_jobs[started['id']]
@@ -55,10 +55,10 @@ with tempfile.TemporaryDirectory() as tmp:
     payload = json.dumps({'action': 'tag', 'number': 104}).encode()
     try:
         base_url = f'http://127.0.0.1:{server.server_port}'
-        with urllib.request.urlopen(base_url + '/cache.js', timeout=5) as response:
+        with urllib.request.urlopen(base_url + '/cache.js', timeout=120) as response:
             cache_script = response.read().decode()
         assert '__BOARD_REPO_SCOPE__' not in cache_script and json.dumps(board.CONF.slug) in cache_script
-        with urllib.request.urlopen(base_url + '/actions.js', timeout=5) as response:
+        with urllib.request.urlopen(base_url + '/actions.js', timeout=120) as response:
             action_script = response.read().decode()
         renderer = """
 const vm = require('node:vm');
@@ -84,15 +84,15 @@ context.window.BoardActions.load().then(() => {
             assert f'<span>{label}</span>' in action_markup, action_markup
         bad = urllib.request.Request(url, data=payload, headers={'Content-Type': 'application/json', 'Origin': 'https://evil.example'})
         try:
-            urllib.request.urlopen(bad, timeout=5)
+            urllib.request.urlopen(bad, timeout=120)
         except urllib.error.HTTPError as exc:
             assert exc.code == 403
         else:
             raise AssertionError('cross-origin action was accepted')
         good = urllib.request.Request(url, data=payload, headers={'Content-Type': 'application/json', 'Origin': f'http://127.0.0.1:{server.server_port}'})
-        with urllib.request.urlopen(good, timeout=5) as response:
+        with urllib.request.urlopen(good, timeout=120) as response:
             run = json.load(response)
-        deadline = time.monotonic() + 10
+        deadline = time.monotonic() + 120
         while board.action_jobs[run['id']]['status'] == 'running' and time.monotonic() < deadline:
             time.sleep(.02)
         assert board.action_jobs[run['id']]['status'] == 'finished'

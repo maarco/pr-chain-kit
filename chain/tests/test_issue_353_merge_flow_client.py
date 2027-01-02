@@ -19,6 +19,9 @@ def test_open_prs_uses_client_for_list_checks_and_reviews(monkeypatch):
             return [{"name": "ci/test", "status": "COMPLETED", "conclusion": "SUCCESS"}]
 
         def get_pages(self, path, **kwargs):
+            if "/timeline" in path:
+                calls.append(("timeline", path, kwargs))
+                return []
             calls.append(("reviews", path, kwargs))
             return [{"state": "APPROVED", "commit_id": "b" * 40}]
 
@@ -27,5 +30,5 @@ def test_open_prs_uses_client_for_list_checks_and_reviews(monkeypatch):
     rows = merge_flow._gh_open_prs("owner/repo")
     assert rows == [{"number": 17, "isDraft": False, "reviewDecision": "APPROVED", "headRefOid": "a" * 40,
                     "statusCheckRollup": [{"name": "ci/test", "status": "COMPLETED", "conclusion": "SUCCESS"}],
-                    "approvedCommits": ["b" * 40]}]
-    assert [call[0] for call in calls] == ["prs", "checks", "reviews"]
+                    "approvedCommits": ["b" * 40], "approvedBases": []}]
+    assert [call[0] for call in calls] == ["prs", "checks", "reviews", "timeline"]

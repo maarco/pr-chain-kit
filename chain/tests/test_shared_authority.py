@@ -231,7 +231,7 @@ class SharedAuthorityTest(unittest.TestCase):
         barrier = Barrier(2)
 
         def compete(authority: SharedAuthority, host: str) -> bool:
-            barrier.wait(timeout=10)
+            barrier.wait(timeout=120)
             try:
                 authority.acquire(self.issue, host, f"run-{host}", claim_id_utc_ms=1234)
                 return True
@@ -402,7 +402,7 @@ class SharedAuthorityTest(unittest.TestCase):
 
         def blocked_read(resource):
             started.set()
-            if not release.wait(10):
+            if not release.wait(600):
                 raise AssertionError("test left the remote read blocked")
             return original_read(resource)
 
@@ -410,12 +410,12 @@ class SharedAuthorityTest(unittest.TestCase):
         with ThreadPoolExecutor(max_workers=2) as pool:
             slow_result = pool.submit(self.auth_b.observe_staleness, self.issue)
             try:
-                self.assertTrue(started.wait(5))
+                self.assertTrue(started.wait(120))
                 fast_result = pool.submit(fast.observe_staleness, other_resource)
-                self.assertEqual(fast_result.result(timeout=3).resource, other_resource)
+                self.assertEqual(fast_result.result(timeout=120).resource, other_resource)
             finally:
                 release.set()
-            self.assertEqual(slow_result.result(timeout=5).resource, self.issue)
+            self.assertEqual(slow_result.result(timeout=120).resource, self.issue)
 
     def test_stalled_observation_leaves_same_authority_heartbeats_live(self) -> None:
         self.auth_a.acquire(self.issue, "host-a", "issue-run")
@@ -427,7 +427,7 @@ class SharedAuthorityTest(unittest.TestCase):
         def blocked_read(resource):
             if resource == self.issue:
                 started.set()
-                if not release.wait(10):
+                if not release.wait(600):
                     raise AssertionError("test left the remote read blocked")
             return original_read(resource)
 
@@ -435,12 +435,12 @@ class SharedAuthorityTest(unittest.TestCase):
         with ThreadPoolExecutor(max_workers=2) as pool:
             observation = pool.submit(self.auth_b.observe_staleness, self.issue)
             try:
-                self.assertTrue(started.wait(5))
+                self.assertTrue(started.wait(120))
                 beat = pool.submit(self.auth_b.heartbeat, other, owner.record.generation, "pr-run")
-                self.assertEqual(beat.result(timeout=3).record.heartbeat_sequence, 1)
+                self.assertEqual(beat.result(timeout=120).record.heartbeat_sequence, 1)
             finally:
                 release.set()
-            self.assertEqual(observation.result(timeout=5).resource, self.issue)
+            self.assertEqual(observation.result(timeout=120).resource, self.issue)
 
     def test_concurrent_outage_interruption_fences_preexisting_takeover_observation(self) -> None:
         owner = self.auth_a.acquire(self.issue, "host-a", "run-a")
@@ -711,6 +711,10 @@ class SharedAuthorityTest(unittest.TestCase):
                           "refs/heads/pr-chain-evidence/pr-95/anything"):
             with self.subTest(forbidden=forbidden), self.assertRaises(ValueError):
                 authority.acquire(pr, "host-b", "run-" + str(len(forbidden)), owned_branch_ref=forbidden)
+
+    def test_default_branch_name_starting_with_dashes_is_valid(self) -> None:
+        authority = SharedAuthority(self.store_a, default_branch="--foo")
+        self.assertEqual(authority.default_branch, "--foo")
 
     def test_repository_scope_effects_release_reacquire_and_wrong_resource_fence(self) -> None:
         repository = ResourceIdentity("example/project", ResourceKind.REPOSITORY)

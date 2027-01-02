@@ -69,10 +69,18 @@ class TestManifest(unittest.TestCase):
         self.assertEqual(config.FLOW_FILE, self.dir / "workflow.json")
         self.assertEqual(cfg.models_file, self.dir / "models.json")
         self.assertEqual(config.load_flow()["agent_calls"]["escalate"], -1)
-        self.assertEqual(config.prompt_file("build.md"), self.dir / "prompts/build.md")
+        self.assertEqual(config.prompt_file("build.md"), config.PROMPTS_BASE / "build.md", "nobody edited the copy (#1041)")
+        self.assertEqual(config.prompt_copy("build.md"), self.dir / "prompts/build.md")
         self.assertTrue(config.updates_enabled())
         self.write("settings", {"updates": {"enabled": False}})
         self.assertFalse(config.updates_enabled())
+
+    def test_current_prompt_copies_use_the_installed_text(self):
+        config.configure_standalone()
+        for name in ("build.md", "review.md"):
+            with self.subTest(name=name):
+                self.assertEqual(config.prompt_file(name), config.PROMPTS_BASE / name,
+                                 "an unchanged prompt copy follows the installed release")
 
     def test_saved_manifest_allows_prompt_added_to_new_kit(self):
         updated_kit = self.dir / "updated-kit"
@@ -106,6 +114,14 @@ class TestManifest(unittest.TestCase):
                 self.write("workflow", workflow)
                 with self.assertRaisesRegex(ValueError, key):
                     shared_config.load_manifest(self.manifest)
+
+    def test_ownership_wait_rejects_delay_beyond_runtime_sleep_limit(self):
+        workflow = json.loads((self.dir / "workflow.json").read_text())
+        workflow["ownership_verification"]["wait_seconds"] = 1e100
+        self.write("workflow", workflow)
+
+        with self.assertRaisesRegex(ValueError, "workflow.ownership_verification.wait_seconds"):
+            shared_config.load_manifest(self.manifest)
 
     def test_missing_workflow_limit_uses_current_default(self):
         workflow = json.loads((self.dir / "workflow.json").read_text())
@@ -286,6 +302,7 @@ class TestManifest(unittest.TestCase):
 
         sections, _, prompts, guide = shared_config.load_manifest(self.manifest)
         manifest = deepcopy(sections)
+        prompts["review.md"] = self.dir / "prompts/review.md"  # this test edits it: the copy, never the kit's own file
         with patch.object(config, "SHARED_PROMPTS", prompts), patch.object(config.CFG, "field_guide", guide):
             original = checkpoint_config_version(manifest)
             settings = manifest["settings"]
