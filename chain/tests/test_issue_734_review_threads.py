@@ -10,6 +10,7 @@ import tempfile
 import threading
 import types
 from pathlib import Path
+from urllib.parse import parse_qs, urlsplit
 from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -118,8 +119,9 @@ def test_active_branch_rules_are_paginated():
         calls.append(args)
         path = args[1]
         if "/rules/branches/" in path:
-            page = next((arg for arg in args if arg.startswith("page=")), "page=1")
-            return second_page if page == "page=2" else first_page
+            query_page = parse_qs(urlsplit(path).query).get("page", [None])[0]
+            page = query_page or next((arg.removeprefix("page=") for arg in args if arg.startswith("page=")), "1")
+            return second_page if page == "2" else first_page
         if path.endswith("/protection"):
             return {}
         raise AssertionError(args)
@@ -127,7 +129,9 @@ def test_active_branch_rules_are_paginated():
     with patch.object(pc, "gh_json", api):
         assert pc.conversation_resolution_required("main") is True
     rule_calls = [args for args in calls if "/rules/branches/" in args[1]]
-    assert len(rule_calls) == 2 and any("page=2" in args for args in rule_calls), rule_calls
+    assert len(rule_calls) == 2 and any("page=2" in args[1] or "page=2" in args for args in rule_calls), rule_calls
+    assert all(not pc._shared_gh_write(list(args)) for args in rule_calls), rule_calls
+    assert pc._shared_gh_write(["api", "repos/example-org/example-repo/issues/1/comments", "-f", "body=reply"])
     print("active branch rules are read across REST pages")
 
 
