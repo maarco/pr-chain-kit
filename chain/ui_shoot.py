@@ -69,9 +69,11 @@ with sync_playwright() as p:
                 pg.on("response", response_received)
                 pg.on("requestfailed", request_failed)
                 pg.on("pageerror", page_error)
+                theme_script = f"document.documentElement.classList.toggle('dark', {str(theme == 'dark').lower()})"
+                pg.add_init_script(theme_script)
                 pg.goto(a.url + route, wait_until="load")
                 pg.wait_for_timeout(1500)
-                pg.evaluate(f"document.documentElement.classList.toggle('dark', {str(theme == 'dark').lower()})")
+                pg.evaluate(theme_script)
                 pg.wait_for_timeout(300)
                 key = f"{slug}-{size}-{theme}"
                 for attempt in range(2):
@@ -79,7 +81,7 @@ with sync_playwright() as p:
                         retried.append(key)
                         pg.reload(wait_until="load")
                         pg.wait_for_timeout(1500)
-                        pg.evaluate(f"document.documentElement.classList.toggle('dark', {str(theme == 'dark').lower()})")
+                        pg.evaluate(theme_script)
                         pg.wait_for_timeout(300)
                     overflow[key] = pg.evaluate("document.documentElement.scrollWidth > window.innerWidth")
                     image = out / f"{key}.png"
