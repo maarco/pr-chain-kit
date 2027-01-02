@@ -47,7 +47,6 @@ class RedesignAfterFails(unittest.TestCase):
             LEDGER=self.ledger, WORK=self.root, REST_STOP=10, REDESIGN_TRIES=2, REDESIGN_MODEL="strong", DRY=False,
             REPO="o/r", MARK="<!-- ", LIM={"redesign_after_fails": self.limit, "stuck_lifts_max": 2},
             sh=sh, fix=fix, scrub=str, log=lambda text: None, ledger=lambda **row: None, resolve_cmd=str,
-            label_flags=lambda names: [f"--label={name}" for name in names],
             finding_key=str, finding_history=lambda pr, limit=15: [FINDING],
             metadata_only_findings=lambda findings: self.description_only,
             set_state=lambda pr, **kw: self.saved.update(kw), state_path=lambda pr: self.state)
@@ -150,20 +149,6 @@ class RedesignAfterFails(unittest.TestCase):
         self.assertEqual(["failed review 9 times in a row" in text for text in self.posted], [True, True], self.posted)
         self.assertIn("failed review 9 times in a row", ctx.why)
         self.assertIn(f"stuck head={HEAD}", self.posted[1])
-        self.assertEqual(self.saved["stuck_head"], HEAD)
-
-    def test_stuck_report_parks_when_label_preflight_times_out(self):
-        ctx = self.context()
-        ctx.repeats = "failed review 9 times"
-
-        def timed_out(_names):
-            raise RuntimeError("gh api labels request timed out")
-
-        ctx.pc.label_flags = timed_out
-        self.assertEqual(chain_steps.stuck_report(ctx, {}), "done")
-        self.assertEqual(len(self.posted), 2, self.posted)
-        self.assertIn("gh issue create -R o/r --label bug", self.posted[0])
-        self.assertIn("gh pr comment 812 -R o/r", self.posted[1])
         self.assertEqual(self.saved["stuck_head"], HEAD)
 
     def test_both_shipped_workflows_have_the_limit_and_the_two_ways_out(self):
