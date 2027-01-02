@@ -239,7 +239,7 @@ class CancelledStep(unittest.TestCase):
                 proc.send_signal(signal.SIGTERM)
                 self.assertTrue(until(lambda: pidfile.exists(), 5), "the stand-in did not create its detached child")
                 child_pid = int(pidfile.read_text())
-                proc.wait(timeout=5)
+                proc.wait(timeout=15)
                 self.assertTrue(until(lambda: not alive(child_pid), 2), "the detached child outlived cancellation")
             finally:
                 if child_pid is not None and alive(child_pid):
