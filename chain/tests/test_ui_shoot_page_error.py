@@ -36,6 +36,9 @@ class Page:
     def on(self, event, callback):
         self.handlers.setdefault(event, []).append(callback)
 
+    def add_init_script(self, *_args, **_kwargs):
+        pass
+
     def goto(self, *_args, **_kwargs):
         for response in scenario["responses"]:
             for callback in self.handlers.get("response", []):
