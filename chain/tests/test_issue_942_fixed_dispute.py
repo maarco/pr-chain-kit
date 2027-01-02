@@ -112,6 +112,20 @@ class FixedDispute(unittest.TestCase):
         self.assertEqual(result[0], "DISPUTE")
         self.assertIn(EVIDENCE, result[1])
 
+    def test_long_report_keeps_disputed_evidence_for_review(self):
+        finding = "- P3 large-report:0 - existing commit order cannot be changed"
+        self.verdict.write_text(f"FAIL\nhead {self.head}\nFindings:\n{finding}\n", encoding="utf-8")
+        self.report_dir.joinpath("fix-report.md").write_text(
+            f"Finding: {finding}\nTriage: DISPUTED\nEvidence: {EVIDENCE}\nChecks:\n"
+            + "x" * 4000 + "\nFIXED\n",
+            encoding="utf-8",
+        )
+
+        result = self.pc.fix(PR, 1, "stub", self.verdict, self.head, None, done_in=self.report_dir)
+
+        self.assertEqual(result[0], "DISPUTE")
+        self.assertIn(EVIDENCE, result[1])
+
 
 if __name__ == "__main__":
     unittest.main()
