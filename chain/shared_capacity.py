@@ -183,7 +183,7 @@ def reserve(authority, snapshot, *, max_focus, max_open_prs, open_pr_count, over
             elif _silent(authority, rec):
                 kept.append(entry)  # not counted, but a worker that was only cut off counts again with its next heartbeat
                 silent.append((resource.kind.value, resource.number))
-                silent_records.append((resource, existing.oid))
+                silent_records.append(existing)
             elif (resource.kind == ResourceKind.PR and rec.lifecycle == ClaimLifecycle.WAITING
                   and rec.wake_condition == "status:WAITING-CI"
                   and type(open_prs) is not int and resource.number not in open_prs):
@@ -207,10 +207,14 @@ def reserve(authority, snapshot, *, max_focus, max_open_prs, open_pr_count, over
         registry["slots"] = slots
         changed = authority.store.write_json(registry, FILE, parent_oid=before, message="Reserve scheduler capacity")
         revision = authority.store.write_record(replace(current.record, operation_id="reserve:" + uuid4().hex), current.oid)
-        if any((latest := authority.read(resource)) is None or latest.oid != oid
-               for resource, oid in silent_records):
-            continue
-        if authority.store.compare_and_swap({REF: (before, changed), current.ref: (current.oid, revision)}):
+        updates = {REF: (before, changed), current.ref: (current.oid, revision)}
+        for silent_snapshot in silent_records:
+            fenced = authority.store.write_record(
+                replace(silent_snapshot.record, operation_id="capacity-recheck:" + uuid4().hex),
+                silent_snapshot.oid,
+            )
+            updates[silent_snapshot.ref] = (silent_snapshot.oid, fenced)
+        if authority.store.compare_and_swap(updates):
             if report is not None:
                 report.update(
                     full=None,
