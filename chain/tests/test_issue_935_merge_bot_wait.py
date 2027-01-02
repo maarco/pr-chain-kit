@@ -47,6 +47,9 @@ elif a[0] == "api" and "/rules/branches/" in a[1]:
     print(json.dumps([{"type": "required_status_checks", "parameters": {"required_status_checks": [{"context": "ci/tests"}]}}]))
 elif a[0] == "api" and "/protection/required_status_checks" in a[1]:
     print(json.dumps({"contexts": [], "checks": []}))
+elif a[0] == "api" and "/timeline?per_page=100" in a[1]:
+    if has("ready"):
+        print("2 2026-12-26T11:00:00Z")
 elif a[0] == "api" and "check-runs?check_name=dod/ready-for-review" in a[1]:
     runs = [{"id": 1, "started_at": "2026-12-26T10:00:00Z", "conclusion": "success"}]
     if has("ready") and slept >= 20:
