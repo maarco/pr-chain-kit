@@ -294,6 +294,19 @@ def check_release_level_breaking_flag_honored_with_nonempty_changes():
         assert plan["breaking"] is True and plan["requires_action"] is True, plan
 
 
+def check_edit_preserves_toml_dates_and_times():
+    metadata = (
+        "[metadata]\n"
+        "checked_at = 2025-04-03T12:30:00Z  # keep UTC\n"
+        "local = 2025-04-03T12:30:00\n"
+        "day = 2025-04-03\n"
+        "start = 12:30:00\n"
+    )
+    original = '[settings]\nmode = "old"\n' + metadata
+    updated = migrations.edit_toml_text(original, set_values={"settings.mode": "new"})
+    assert updated == '[settings]\nmode = "new"\n' + metadata
+
+
 def check_malformed_toml_refused():
     original = 'land = "not-a-table"\n'
     try:
@@ -310,6 +323,7 @@ def main():
     check_major_bump_and_config_probe_guards()
     check_preview_and_apply_preserves_comments_and_creates_backup()
     check_release_level_breaking_flag_honored_with_nonempty_changes()
+    check_edit_preserves_toml_dates_and_times()
     check_malformed_toml_refused()
     print("upgrade migrations: manifest/multi-hop/probe/preview/apply/backup/refusal: ok")
 

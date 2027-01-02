@@ -1,6 +1,7 @@
 """Declarative release migration planning, staged config compatibility probing, and comment-preserving TOML editing."""
 from __future__ import annotations
 
+import copy
 import difflib
 import json
 import math
@@ -377,7 +378,7 @@ def edit_toml_text(
     except tomllib.TOMLDecodeError as exc:
         raise ValueError(f"cannot parse existing TOML: {exc}") from exc
 
-    expected = json.loads(json.dumps(before))
+    expected = copy.deepcopy(before)
     for rkey in remove_list:
         _split_key(rkey)
         _del_nested(expected, rkey)
