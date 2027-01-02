@@ -391,6 +391,7 @@ for engine in ("flow",):
             vp = tmp / f"v-{engine}-{kind}.md"; vp.write_text("PASS\nhead h0\n"); return "PASS", vp, "h0"
         pc.review = review
         pc.ci_red = lambda pr, head: []; pc.gate_findings = lambda pr: []; pc.ci_pending = lambda pr, head: False
+        pc.ci_landing_status = lambda pr, head: ("green", [])
         pc.wait_ci = lambda pr, head, minutes=45: "GREEN"
         landed = []
         pc.land = lambda pr, head, reviewer, approve_only=False: (landed.append((pr, head, approve_only)), "APPROVED" if approve_only else "MERGED")[1]
