@@ -105,6 +105,46 @@ class CancelledStep(unittest.TestCase):
                       "open({pid!r}, 'w').write(str(child.pid))\n"
                       "time.sleep(120)\n")
 
+    def test_cancelled_tests_step_stops_orphaned_descendant(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            work = Path(tmp)
+            pidfile = work / "pids"
+            step = work / "step.sh"
+            test_code = (
+                "import os, subprocess, sys\n"
+                "child = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(120)'], "
+                "start_new_session=True)\n"
+                f"open({str(pidfile)!r}, 'w').write(f'{{os.getpid()}} {{child.pid}}')\n"
+            )
+            step.write_text(
+                f"{shlex.quote(sys.executable)} -c {shlex.quote(test_code)}\n"
+                "sleep 120\n"
+            )
+            shell = re.search(r"^\s+shell: (.+\{0\})$", tests_job(), re.M)
+            argv = shlex.split(shell.group(1) if shell else "bash -e {0}")
+            argv = [str(step) if a == "{0}" else str(ROOT / a) if a.startswith(".github/") else a
+                    for a in argv]
+            env = dict(os.environ, RUNNER_TEMP=tmp, SELF_HOSTED="true")
+            proc = subprocess.Popen(argv, cwd=work, env=env, stdout=subprocess.DEVNULL,
+                                    stderr=subprocess.DEVNULL, start_new_session=True)
+            parent = child = None
+            try:
+                self.assertTrue(until(lambda: pidfile.exists() and pidfile.read_text()),
+                                "the stand-in test did not start")
+                parent, child = map(int, pidfile.read_text().split())
+                self.assertTrue(until(lambda: not alive(parent)), "the stand-in test parent did not exit")
+                proc.send_signal(signal.SIGTERM)
+                proc.wait(timeout=5)
+                self.assertTrue(until(lambda: not alive(child), 10),
+                                "the orphaned test descendant outlived its cancelled step")
+            finally:
+                for pid in (parent, child):
+                    if pid is not None and alive(pid):
+                        os.kill(pid, signal.SIGKILL)
+                if proc.poll() is None:
+                    proc.kill()
+                proc.wait()
+
     def test_cancelled_tests_step_stops_descendant_spawned_during_process_scan(self):
         with tempfile.TemporaryDirectory() as tmp:
             work = Path(tmp)
