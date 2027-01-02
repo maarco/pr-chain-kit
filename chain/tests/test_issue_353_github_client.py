@@ -133,6 +133,15 @@ assert a["headRefOid"] == "a" * 40 and a["state"] == "OPEN" and a["changedFiles"
 github.Client(R, WORK).prs(files=True)
 assert fake.count(f"repos/{R}/pulls/7/files?per_page=100") == 1, "a head SHA's files were read twice"
 
+# 2b. Open PRs keep the creation timestamp needed by the shared scheduler's waiting-time rank.
+fake = fresh()
+opened = "2026-12-20T08:15:00Z"
+aged_pr = pr_row(9, "9" * 40)
+aged_pr["created_at"] = opened
+fake.answer(PRS, 200, [aged_pr])
+rows = github.Client(R, WORK).prs(max_age=0)
+assert rows[0].get("createdAt") == opened, rows[0]
+
 # 3. Checks: REST lowercase becomes GraphQL's upper-case names; a running check keeps None; statuses nest.
 fake = fresh()
 sha = "c" * 40

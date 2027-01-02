@@ -116,6 +116,12 @@ class ReproMarkWithoutAClaim(unittest.TestCase):
         self.assertEqual(self.passes(1), [None])
         self.assertEqual((self.reads, self.writes, self.labels), ([], [], {"ready", "bug", MARK}))
 
+    def test_pick_preview_does_not_add_the_missing_reproduction_label(self):
+        self.ctx.external_context = {"preview": True}
+
+        self.assertFalse(shared_steps._has_repro(self.ctx, {"number": 1, "labels": ["ready", "bug"]}))
+        self.assertEqual((self.writes, self.labels), ([], {"ready", "bug"}))
+
     def test_a_repository_without_the_label_gets_it(self):
         self.known.clear()
         self.assertEqual(self.passes(2), [None] * 2)
