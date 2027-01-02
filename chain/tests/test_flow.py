@@ -168,7 +168,7 @@ ci_flow = {
     "end_states": {s: {"means": s} for s in ("CLOSED", "NOT-OURS", "WAITING-CI", "READY")},
     "limits": {},
 }
-saved_ci = {k: getattr(pc, k) for k in ("DRY", "ci_pending", "pr_info", "branch_head", "chain_label", "log", "ledger",
+saved_ci = {k: getattr(pc, k) for k in ("DRY", "ci_pending", "ci_landing_status", "pr_info", "branch_head", "chain_label", "log", "ledger",
                                        "release", "cleanup_pr", "run_agent", "run_chain")}
 pc.DRY = False
 pc.pr_info = lambda pr: {"state": "OPEN", "author": {"login": next(iter(pc.OUR_AUTHORS))}, "files": [], "headRefOid": "flow-head"}
@@ -183,6 +183,9 @@ chain_engine.shared_steps.remote_resume_candidates = lambda probe: []  # this fi
 def flow_ci_case(pr, reader):
     pc.state_path(pr).unlink(missing_ok=True)
     pc.ci_pending = reader
+    def landing_status(_pr, head):
+        return ("pending", ["ci/tests"]) if reader(_pr, head) else ("green", [])
+    pc.ci_landing_status = landing_status
     error = None
     try:
         result = chain_engine.run(vars(pc), pr, types.SimpleNamespace(), flow=ci_flow)

@@ -274,6 +274,8 @@
   "ci_pending": {
    "do": "ci_pending_review",
    "next": {
+    "red": "CI-RED",
+    "missing": "CI-MISSING",
     "pending": "WAITING-CI",
     "settled": "carry_gate"
    }
@@ -469,6 +471,9 @@
    "next": {
     "skip": "land_try",
     "pass": "land_try",
+    "pending": "WAITING-CI",
+    "red": "CI-RED",
+    "missing": "CI-MISSING",
     "fold_conflict": "RESTING",
     "fail": "RESTING",
     "behind": "MAIN-MOVING",
@@ -498,6 +503,9 @@
    "next": {
     "retry": "land_try",
     "pass": "ui_carry",
+    "pending": "WAITING-CI",
+    "red": "CI-RED",
+    "missing": "CI-MISSING",
     "fail_approved": "land_fix",
     "fail": "RESTING",
     "behind": "MAIN-MOVING",
@@ -564,7 +572,9 @@
   "ci_pending_land": {
    "do": "ci_pending_land",
    "next": {
+    "missing": "CI-MISSING",
     "pending": "WAITING-CI",
+    "red": "CI-RED",
     "settled": "wait_ci"
    }
   },
@@ -625,6 +635,7 @@
    "then": "slot freed; resume continues when none is pending",
    "resume": {
     "ci_done_before_review": "stop_check",
+    "ci_done_before_landing_audit": "land_audit",
     "ci_never_finished": "seed_check",
     "ci_done_after_gate": "land_try",
     "head_moved": "stop_check"
@@ -696,6 +707,12 @@
    "retryable": true,
    "means": "a required check failed",
    "then": "retried; red tests go to a fixer first"
+  },
+  "CI-MISSING": {
+   "group": "parked",
+   "retryable": true,
+   "means": "a required check did not appear after the other checks ended",
+   "then": "retried at the same head"
   },
   "CI-TIMEOUT": {
    "group": "parked",

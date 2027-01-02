@@ -4693,7 +4693,7 @@ def missing_optional_check_reviews(verdict, attention, issue_text=""):
     return missing
 
 
-def review(pr, rnd, kind, model, post, old=None, extra="", fix_too=False):
+def review(pr, rnd, kind, model, post, old=None, extra="", fix_too=False, require_ci=False):
     """Run a fresh exact-head review; only review-fix mode may edit after writing a FAIL verdict."""
     info = pr_info(pr)
     try:
@@ -4706,6 +4706,10 @@ def review(pr, rnd, kind, model, post, old=None, extra="", fix_too=False):
         return "BEHIND", None, head
     if not contains_main(head, main):  # batch mode, behind but clean: the briefs diff against {{MAIN}}, so hand them the PR's own base
         main = sh("git", "-C", str(CHECKOUT), "merge-base", main, head, check=True).stdout.strip()
+    if require_ci:
+        ci_state, ci_names = ci_landing_status(pr, head)
+        if ci_state != "green":
+            return f"CI-{ci_state.upper()}", ci_names, head
     d = WORK / "prs" / str(pr) / f"r{rnd}-{kind}"
     vp = d / "verdict.md"
     read_only = not fix_too
@@ -5516,7 +5520,7 @@ def gate_findings(pr):
 
 
 def ci_pending(pr, head):
-    """One look: True while a required check at this head has not finished and none has failed."""
+    """One look: True while required CI is pending, including an absent check while another check at this head runs."""
     info = pr_checks(pr)
     if info["headRefOid"] != head:
         return True  # the requested head has no status evidence; callers park or restart instead of proceeding
@@ -5526,7 +5530,37 @@ def ci_pending(pr, head):
         return True
     if any(v in kit.RED_RESULTS for v in need.values()):
         return False
-    return any(v not in kit.PASSING_RESULTS for v in need.values())
+    running = any(str(c.get("status") or c.get("state") or "").upper()
+                  in {"QUEUED", "IN_PROGRESS", "PENDING", "REQUESTED", "WAITING", "EXPECTED"}
+                  for c in info.get("statusCheckRollup") or [] if isinstance(c, dict))
+    return any(v is not None and v not in kit.PASSING_RESULTS for v in need.values()) or (
+        running and any(v is None for v in need.values())
+    )
+
+
+def ci_landing_status(pr, head):
+    """Classify required checks before a landing audit; a missing check is pending while any check of this head runs."""
+    try:
+        info = pr_checks(pr)
+    except Exception:  # noqa: BLE001 - unreadable status cannot be evidence that an audit may start
+        return "unreadable", list(kit.CHECKS)
+    if info["headRefOid"] != head:
+        return "pending", list(kit.CHECKS)
+    rollup = info.get("statusCheckRollup") or []
+    results = kit.check_results(rollup)
+    cancelled = [name for name in kit.CHECKS if results.get(name) == "CANCELLED"]
+    if cancelled and rerun_cancelled(pr, head, rollup):
+        return "pending", cancelled
+    red = [name for name in kit.CHECKS if results.get(name) in kit.RED_RESULTS]
+    if red:
+        return "red", red
+    incomplete = [name for name in kit.CHECKS if results.get(name) not in kit.PASSING_RESULTS]
+    if not incomplete:
+        return "green", []
+    running = any(str(c.get("status") or c.get("state") or "").upper()
+                  in {"QUEUED", "IN_PROGRESS", "PENDING", "REQUESTED", "WAITING", "EXPECTED"}
+                  for c in rollup if isinstance(c, dict))
+    return ("pending" if running else "missing"), incomplete
 
 
 def rerun_cancelled(pr, head, rollup):
@@ -5712,7 +5746,7 @@ def audit_current(pr, a, tag, first_head):
     ghead = None
     for _ in range(DRIFT_TRIES if DRIFT_TRIES != math.inf else 10**9):  # drift_tries -1 = no limit
         g, gp, ghead = review(pr, tag, "gate", a.gate_model, not a.no_post,
-                              extra=audit_extra(pr, None, first_head, branch_head(pr_info(pr))))
+                              extra=audit_extra(pr, None, first_head, branch_head(pr)), require_ci=tag.startswith("land"))
         if g != "BEHIND":
             if g == "PASS":
                 file_followups(pr, gp)
@@ -5735,7 +5769,9 @@ def cover_moved_head(pr, a, old, tag, first_head):
         return "FETCH-FAILED", None, info["headRefOid"], "addendum"
     cur = branch_head(info)
     if main_only_move(old, cur):
-        g, gp, h = review(pr, tag, "addendum", a.addendum_model, not a.no_post, old=old)
+        g, gp, h = review(pr, tag, "addendum", a.addendum_model, not a.no_post, old=old, require_ci=True)
+        if g.startswith("CI-"):
+            return g, gp, h, "audit"
         log(f"#{pr} merge-only addendum {old[:8]} -> {(h or cur)[:8]} ({a.addendum_model}): {g}")
         ledger(pr=pr, stage="addendum", old=old, head=h, verdict=g, model=a.addendum_model)
         if g == "FETCH-FAILED":
@@ -5744,6 +5780,8 @@ def cover_moved_head(pr, a, old, tag, first_head):
             return g, gp, h, "addendum"
         log(f"#{pr} the addendum did not pass; running the full audit at the new head")
     g, gp, h = audit_current(pr, a, tag, first_head)
+    if g.startswith("CI-"):
+        return g, gp, h, "audit"
     ledger(pr=pr, stage="audit", n=tag, verdict=g, head=h, model=a.gate_model)
     return g, gp, h, "audit"
 
