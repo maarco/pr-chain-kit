@@ -202,7 +202,8 @@ class World:
         if p["checks"] == "MISSING":
             rollup = []
         return dict(number=n, state=p["state"], title=f"pr {n}", body=p.get("text", f"Fixes #{n}00"), isDraft=p.get("draft", False), headRefName=p["branch"],
-                    headRefOid=p["head"], mergeStateStatus="BEHIND", author={"login": "owner"}, isCrossRepository=False,
+                    headRefOid=p["head"], mergeStateStatus="BEHIND", author={"login": "owner"},
+                    isCrossRepository=p.get("crossRepository", False), updatedAt=p.get("updatedAt"),
                     closingIssuesReferences=[{"number": n * 100}], files=[{"path": "x.py"}], baseRefName=p["base"],
                     statusCheckRollup=rollup, additions=1, deletions=0, labels=[dict(name=x) for x in p.get("labels", [])],
                     url=f"https://github.com/{REPO}/pull/{n}", reviewDecision=p.get("review", "APPROVED"))
@@ -455,6 +456,64 @@ with section("open and land"):
     check("green: rows", sorted(rows), [(1, "MERGED"), (2, "MERGED")])
     check("green: cleared", (w.batch(), st(1).get("batch")), ({"pr": None, "queue": [], "held": []}, None))
     check("green: ledger batch-land", [(r["batch"], r["prs"]) for r in ledger_rows("batch-land")], [(900, [1, 2])])
+
+with section("release PR batch hold"):
+    def add_release(w, *, updated_at, cross_repository=False):
+        w.prs[777] = {
+            "number": 777,
+            "state": "OPEN",
+            "head": "f" * 40,
+            "branch": "release/v0.35.0",
+            "checks": "PENDING",
+            "base": "main",
+            "updatedAt": updated_at,
+            "crossRepository": cross_repository,
+        }
+
+    now = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+    w = World()
+    w.pr(1, {"f1.py": "1\n"})
+    pc.batch_step(ARGS)
+    w.prs[900]["checks"] = "SUCCESS"
+    add_release(w, updated_at=now)
+    w.calls.clear()
+    pc.batch_step(ARGS)
+    release_comments = [c[c.index("--body") + 1] for c in w.calls if c[:2] == ("pr", "comment") and c[2] == "900"]
+    check("recent same-repo release holds the batch and explains why",
+          (w.prs[900]["state"], w.lands, len(release_comments), "#777" in release_comments[0] if release_comments else False),
+          ("OPEN", [], 1, True))
+    w.calls.clear()
+    pc.batch_step(ARGS)
+    check("same release does not post the hold comment every lap",
+          len([c for c in w.calls if c[:2] == ("pr", "comment") and c[2] == "900"]), 0)
+
+    for terminal in ("MERGED", "CLOSED"):
+        w = World()
+        w.pr(1, {"f1.py": "1\n"})
+        pc.batch_step(ARGS)
+        w.prs[900]["checks"] = "SUCCESS"
+        add_release(w, updated_at=now)
+        pc.batch_step(ARGS)
+        w.prs[777]["state"] = terminal
+        pc.batch_step(ARGS)
+        check(f"release {terminal.lower()} resumes the batch", (w.prs[900]["state"], len(w.lands)), ("MERGED", 1))
+
+    old = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() - 25 * 60 * 60))
+    w = World()
+    w.pr(1, {"f1.py": "1\n"})
+    pc.batch_step(ARGS)
+    w.prs[900]["checks"] = "SUCCESS"
+    add_release(w, updated_at=old)
+    pc.batch_step(ARGS)
+    check("release hold expires after 24 hours without an update", (w.prs[900]["state"], len(w.lands)), ("MERGED", 1))
+
+    w = World()
+    w.pr(1, {"f1.py": "1\n"})
+    pc.batch_step(ARGS)
+    w.prs[900]["checks"] = "SUCCESS"
+    add_release(w, updated_at=now, cross_repository=True)
+    pc.batch_step(ARGS)
+    check("release branch from a fork does not hold the batch", (w.prs[900]["state"], len(w.lands)), ("MERGED", 1))
 
 with section("merged elsewhere"):
     w = World(); w.pr(1, {"f1.py": "1\n"}); w.pr(2, {"f2.py": "2\n"})
@@ -1043,6 +1102,38 @@ with section("M3: a check that is still running is not a slow batch (#1001)"):
         pc.batch_step(ARGS)
         check(f"M3 (#1001, {name}): batch is {state}, strikes only when closed",
               (w.prs[900]["state"], bool(st(1).get("batch_strikes"))), (state, state == "CLOSED"))
+
+    w = World()
+    w.pr(1, {"f1.py": "1\n"})
+    pc.batch_step(ARGS)
+    runner_check = next((c for c in REQUIRED if c.casefold() == "ci/tests"), REQUIRED[0])
+    run_id = 998
+    run_url = f"https://github.com/{REPO}/actions/runs/{run_id}/job/9981"
+    rollup = [{"name": c, "status": "SUCCESS", "conclusion": "SUCCESS", "completedAt": stamp(limit + 10)}
+              for c in REQUIRED]
+    rollup = [dict(c, status="QUEUED", conclusion="", detailsUrl=run_url) if c["name"] == runner_check else c
+              for c in rollup]
+    w.prs[900]["rollup"] = rollup
+    real_gh_json = pc.gh_json
+
+    def queued_job_api(*args):
+        if args[:1] == ("api",) and args[1].endswith(f"/actions/runs/{run_id}/jobs?per_page=100"):
+            return {"jobs": [{"id": 9981, "name": "ci/agent-shell-sandbox-macos", "status": "queued",
+                              "runner_id": None, "runner_name": None, "labels": ["self-hosted", "macos-15"],
+                              "steps": []}]}
+        return real_gh_json(*args)
+
+    pc.gh_json = queued_job_api
+    age_batch(w, limit + 10)
+    pc.batch_step(ARGS)
+    pc.batch_step(ARGS)
+    pc.gh_json = real_gh_json
+    comments = [c[c.index("--body") + 1] for c in w.writes()
+                if c[:2] == ("pr", "comment") and c[2] == "900"]
+    check("M3 (#998): a queued job with no runner waits without a strike or duplicate batch",
+          (w.prs[900]["state"], st(1).get("batch_strikes"), creates(w), len(comments),
+           "macos-15" in comments[0] if comments else False),
+          ("OPEN", None, 1, 1, True))
 
     w = World()
     w.pr(1, {"f1.py": "1\n"})

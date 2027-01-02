@@ -230,6 +230,91 @@ class SharedCheckpointTest(unittest.TestCase):
         self.tmp = Path(self.tempdir.name)
         self.resource = ResourceIdentity("example/project", ResourceKind.ISSUE, 7)
 
+    def test_await_human_finalization_keeps_the_gate_reason(self):
+        flow_path = Path(__file__).resolve().parents[1] / "flow.json"
+        means = json.loads(flow_path.read_text(encoding="utf-8"))["end_states"]["AWAIT-HUMAN"]["means"]
+        long_dependency_reason = (
+            "dependency human gate posted at cccccccc (major version bump ("
+            + "a" * 180
+            + " 1.0.0 -> 2.0.0); comment 779); add the human-approved label or comment"
+        )
+        self.assertGreater(len(long_dependency_reason), 200)
+
+        cases = (
+            (470, "dependency human gate posted at cccccccc (major version bump; comment 777)"),
+            (471, "screenshots posted at dddddddd (comment 778); add the human-approved label or comment"),
+            (472, long_dependency_reason),
+        )
+        for number, gate_reason in cases:
+            with self.subTest(number=number):
+                _remote, repo, resource, head, _workflow, policy, _version, authority, info = (
+                    make_pr_claim_fixture(self.tmp / f"await-human-{number}", number)
+                )
+                state = {
+                    "status": "AWAIT-HUMAN",
+                    "head": head,
+                    "gate_head": head,
+                    "why": gate_reason,
+                }
+                ctx, state_path = make_finish_context(
+                    self.tmp / f"await-human-host-{number}",
+                    repo,
+                    authority,
+                    resource,
+                    policy,
+                    info,
+                    head,
+                    "run-a",
+                    state,
+                )
+                ctx.why = ""
+                closing_comments = []
+                logs = []
+                ctx.pc.log = logs.append
+
+                def record_visibility(
+                    _ctx,
+                    _owner,
+                    _key,
+                    *,
+                    stage=None,
+                    message=None,
+                    _comments=closing_comments,
+                    **_kwargs,
+                ):
+                    if message:
+                        _comments.append(message)
+                    return True
+
+                with patch.object(
+                    shared_steps,
+                    "_visibility",
+                    record_visibility,
+                ):
+                    self.assertEqual(
+                        shared_steps.finish(
+                            ctx,
+                            "AWAIT-HUMAN",
+                            {"group": "waiting", "means": means},
+                        ),
+                        "AWAIT-HUMAN",
+                        logs,
+                    )
+
+                saved = json.loads(state_path.read_text(encoding="utf-8"))
+                self.assertEqual(saved["why"], gate_reason)
+                self.assertEqual(authority.read(resource).record.park_reason, gate_reason)
+                run_comments = [
+                    message
+                    for message in closing_comments
+                    if message and message.startswith("shared run ended with AWAIT-HUMAN:")
+                ]
+                self.assertEqual(len(run_comments), 1)
+                self.assertIn(gate_reason, run_comments[0])
+
+        self.assertIn("screenshot", means.lower())
+        self.assertIn("dependency update", means.lower())
+
     def test_resting_finalization_records_and_doubles_same_head_backoff(self):
         _, repo, resource, head, _, policy, config_version, authority, info = make_pr_claim_fixture(
             self.tmp / "rest-remote", 470

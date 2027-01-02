@@ -529,6 +529,7 @@ real.kit.CHECKS = saved_checks
 reran = []
 real.DRY = False
 real.sh = lambda *c, **k: (reran.append(c), types.SimpleNamespace(returncode=0, stdout="", stderr=""))[1]
+real.gh_json = lambda *a, **k: {"status": "completed", "conclusion": "failure"}
 real.wait_ci = lambda pr, head, minutes=45: "GREEN"
 real.time = types.SimpleNamespace(**{**{k: getattr(time, k) for k in dir(time) if not k.startswith("_")}, "sleep": lambda s: None})
 shutil.rmtree(real.WORK / "prs" / "6", ignore_errors=True)
@@ -1084,7 +1085,9 @@ reruns17 = []
 g17.sh = lambda *c, **k: (reruns17.append(c[3]), types.SimpleNamespace(returncode=0, stdout="", stderr=""))[1]
 roll = [dict(name="ci/tests", conclusion="CANCELLED", detailsUrl="https://github.com/o/r/actions/runs/77/job/1"),
         dict(name="ci/standards-check", conclusion="SUCCESS"), dict(name="ci/security-scan", conclusion="SUCCESS")]
-g17.gh_json = lambda *a: dict(headRefOid="h40", statusCheckRollup=roll)
+g17.gh_json = lambda *a: ({"status": "completed", "conclusion": "cancelled"}
+                          if len(a) > 1 and "/actions/runs/" in str(a[1])
+                          else {"headRefOid": "h40", "statusCheckRollup": roll})
 g17.FOCUS = g17.WORK / "focus.json"; g17.FOCUS.write_text("[41]"); g17.LIM["prs_at_once"] = 1
 check("cancelled CI: a PR outside the focus is not rerun (it would refill the queue)", (g17.ci_pending(40, "h40"), reruns17), (False, []))
 g17.FOCUS.write_text("[40]")

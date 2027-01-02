@@ -15,8 +15,8 @@ never judge your own code.
      write the complete corrected body to {{DIR}}/new-pr-body.md; the script posts it.
   4. Before your last commit: the field guide's local checks for every area you touched; read your own diff once
      (`git -C {{WT}} diff --stat {{HEAD}}..HEAD`); `git -C {{WT}} status --short` is clean.
-  Field guide rules apply unchanged: HOME prefix on every command, explicit-path commits, no CHANGELOG edit, no AI attribution,
-  no rebase, no force, no gh, no push.
+  Field guide rules apply unchanged: HOME prefix every command, explicit-path commits, no edits to configured forbidden changelog
+  files ({{CHANGELOG_FORBIDDEN}}). {{CHANGELOG_NOTE_RULE}} No AI attribution, no rebase, no force, no gh, no push.
 - Write {{DIR}}/fix-report.md: the commit for each finding, the checks with their result lines. Its LAST line is exactly one of:
   `FIXED` (all P0/P1/P2 findings committed or written to new-pr-body.md, tree clean),
   `BLOCKED <one-line reason>` (a finding cannot be fixed inside this PR; give the evidence, a fresh reviewer weighs it; the

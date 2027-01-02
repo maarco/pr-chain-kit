@@ -362,6 +362,7 @@
       "why": "the UI review failed {count} times",
       "next": {
         "fixed": "ui_review",
+        "disputed": "ui_review",
         "nothing": "RESTING",
         "fetch_failed": "FETCH-FAILED",
         "machine_failure": "RECOVERY-RETRY"
@@ -1023,6 +1024,7 @@
         "resume_land_try": "land_try",
         "resume_seed_check": "seed_check",
         "resume_stop_check": "stop_check",
+        "no_signal": "AWAIT-HUMAN",
         "unknown": "RECOVERY-RETRY"
       },
       "settings": {
