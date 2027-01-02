@@ -827,7 +827,8 @@ the branch if there is one, and how to retry. It posts once for each distinct st
 A build that ends `BLOCKED cannot reproduce` closes the issue as not planned only when the whole report is the close receipt:
 `## Checks run`, exactly one `Attempt: Step <number> | Ran: yes | Action: <exact step text> | Result: not reproduced`
 line for every numbered or bulleted reproduction step, `## Not done` with exactly `none`, then the terminal line
-`BLOCKED cannot reproduce` (an optional final period is accepted). The step lines must be in order and match the full step text.
+`BLOCKED cannot reproduce` (an optional final period is accepted). The step lines must be in order and match the full step text,
+including indented continuation lines joined with spaces.
 The receipt cannot contain other sections or prose. Any additional or contradictory report text leaves the issue open. A
 `Result: reproduced` means the issue was found and must be fixed. The closing comment lists the structured steps the builder tried.
 Reopening the issue puts it back in the queue. A builder that

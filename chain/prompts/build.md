@@ -32,9 +32,9 @@ merge gate rejects.
 
    BLOCKED cannot reproduce
    ```
-   No other report text or sections are allowed. A `Result: reproduced` means the issue was found; build a fix. If a forbidden
-   service, missing system/device, or unmerged change prevents a step, use `BLOCKED cannot run here: <what is missing>`;
-   list untried steps under `## Not done` and leave it open. Reading code is no attempt.
+   Join all indented continuations in each step's `Action` line. Keep only this receipt. If `Result: reproduced`, fix it.
+   If a forbidden service, missing system/device, or unmerged change blocks a step, use
+   `BLOCKED cannot run here: <what is missing>`, list untried steps under `## Not done` and leave open. Reading code is no attempt.
 3. Find the producer. Trace the wrong value to its source. `grep -rn` every caller of the changed function and each sibling
    with the same pattern. Fix all provable siblings; list the others under `Not done`.
 4. Red-first:

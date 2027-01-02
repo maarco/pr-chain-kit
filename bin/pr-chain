@@ -5973,9 +5973,13 @@ def reproduction_failed(report, issue_body):
             continue
         if in_steps and re.match(r"^#{1,6}\s+", body_line):
             break
+        if not in_steps:
+            continue
         step = re.match(r"^\s*(?:\d+[.)]|[-*])\s+(.+)", body_line)
-        if in_steps and step:
+        if step:
             issue_steps.append(step.group(1))
+        elif issue_steps and body_line[:1].isspace() and body_line.strip():
+            issue_steps[-1] += " " + body_line.strip()
     if not issue_steps:
         return False
 
