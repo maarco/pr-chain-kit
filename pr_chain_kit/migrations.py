@@ -326,16 +326,62 @@ def _split_key(dotted_key: str) -> tuple[str, str]:
     return ".".join(parts[:-1]), parts[-1]
 
 
+def _toml_key_pattern(key: str) -> str:
+    # _split_key validates each part. Quotes around a whole dotted path
+    # would name one literal key rather than a sequence of tables.
+    return r"[ \t]*\.[ \t]*".join(rf"(?:{part}|\"{part}\"|'{part}')" for part in key.split("."))
+
+
+def _statement_match(pattern: re.Pattern[str], text: str) -> re.Match[str] | None:
+    # A table or assignment can also appear verbatim in a multiline value.
+    # At a real statement boundary all preceding values are complete.
+    for match in pattern.finditer(text):
+        try:
+            tomllib.loads(text[:match.start()])
+        except tomllib.TOMLDecodeError:
+            continue
+        return match
+    return None
+
+
 def _find_table_span(text: str, section: str) -> tuple[int, int] | None:
-    escaped = re.escape(section)
-    pat = re.compile(rf"(?m)^[ \t]*\[\s*(?:{escaped}|\"{escaped}\"|'{escaped}')\s*\][ \t\r]*(?:#.*)?$")
-    match = pat.search(text)
-    if not match:
-        return None
-    start = match.end()
-    next_tbl = re.search(r"(?m)^[ \t]*\[\[?[^\]\n]+\]\]?[ \t\r]*(?:#.*)?$", text[start:])
+    start = 0
+    if section:
+        pat = re.compile(rf"(?m)^[ \t]*\[[ \t]*{_toml_key_pattern(section)}[ \t]*\][ \t\r]*(?:#.*)?$")
+        match = _statement_match(pat, text)
+        if not match:
+            return None
+        start = match.end()
+    next_tbl = _statement_match(re.compile(r"(?m)^[ \t]*\[\[?[^\]\n]+\]\]?[ \t\r]*(?:#.*)?$"), text[start:])
     end = start + next_tbl.start() if next_tbl else len(text)
     return start, end
+
+
+def _setting_location(text: str, section: str, key: str) -> tuple[tuple[int, int] | None, str]:
+    """Find the table and relative assignment name, including dotted-key tables."""
+    span = _find_table_span(text, section)
+    if span is not None:
+        return span, key
+
+    # An assignment like repo.slug defines repo in its enclosing table.
+    # Add repo.checkout there too: a later [repo] would redefine the table.
+    parts = section.split(".")
+    for split in reversed(range(len(parts))):
+        span = _find_table_span(text, ".".join(parts[:split]))
+        if span is None:
+            continue
+        start, end = span
+        prefix = ".".join(parts[split:])
+        # Resolve the local path structurally: text in a multiline string
+        # can look exactly like a dotted assignment.
+        try:
+            local = tomllib.loads(text[start:end])
+        except tomllib.TOMLDecodeError:
+            continue
+        _, table = _get_dotted(local, prefix)
+        if isinstance(table, dict):
+            return span, f"{prefix}.{key}"
+    return None, key
 
 
 def _set_nested(mapping: dict, dotted_key: str, value: object) -> None:
@@ -386,26 +432,19 @@ def edit_toml_text(
         _set_nested(expected, dkey, val)
 
     updated = original
-    for rkey in remove_list:
-        section, key = _split_key(rkey)
-        span = _find_table_span(updated, section)
-        if span is None:
-            continue
-        start, end = span
-        block = updated[start:end]
-        key_re = re.compile(rf"(?m)^[ \t]*(?:{re.escape(key)}|\"{re.escape(key)}\"|'{re.escape(key)}')[ \t]*=[^\n]*\r?\n?")
-        block = key_re.sub("", block, count=1)
-        updated = updated[:start] + block + updated[end:]
-
-    for dkey, val in set_values.items():
+    # Renames remove the old key before setting the new one. Both operations
+    # must resolve dotted tables and skip whole multiline values the same way.
+    edits = [(key, None, True) for key in remove_list]
+    edits.extend((key, value, False) for key, value in set_values.items())
+    for dkey, val, removing in edits:
         section, key = _split_key(dkey)
-        formatted = f"{key} = {_format_toml_value(val)}"
-        span = _find_table_span(updated, section)
+        span, key = _setting_location(updated, section, key)
+        formatted = "" if removing else f"{key} = {_format_toml_value(val)}"
         if span is not None:
             start, end = span
             block = updated[start:end]
-            key_re = re.compile(rf"(?m)^([ \t]*)(?:{re.escape(key)}|\"{re.escape(key)}\"|'{re.escape(key)}')[ \t]*=([^\r\n]*)")
-            match = key_re.search(block)
+            key_re = re.compile(rf"(?m)^([ \t]*){_toml_key_pattern(key)}[ \t]*=([^\r\n]*)")
+            match = _statement_match(key_re, block)
             if match:
                 value_start = match.start(2)
                 i = value_start
@@ -445,7 +484,10 @@ def edit_toml_text(
                         break
                     i += 1
 
-                if comment_start is not None:
+                if removing:
+                    newline = block.find("\n", i)
+                    block = block[:match.start()] + (block[newline + 1:] if newline >= 0 else "")
+                elif comment_start is not None:
                     block = (
                         block[:match.start()]
                         + f"{match.group(1)}{formatted}{block[comment_start:i]}"
@@ -453,16 +495,17 @@ def edit_toml_text(
                     )
                 else:
                     block = block[:match.start()] + f"{match.group(1)}{formatted}" + block[i:]
-            else:
+            elif not removing:
                 suffix = "" if block.endswith("\n") or not block else "\n"
                 if block.strip():
-                    lead = block.rstrip("\n") + "\n" + formatted + "\n"
-                    tail_newlines = len(block) - len(block.rstrip("\n"))
-                    block = lead + ("\n" * max(0, tail_newlines - 1))
+                    content = block.rstrip("\r\n")
+                    trailing = block[len(content):]
+                    newline = "\r\n" if "\r\n" in block else "\n"
+                    block = content + newline + formatted + (trailing or newline)
                 else:
                     block = "\n" + formatted + suffix + ("\n" if not suffix else "")
             updated = updated[:start] + block + updated[end:]
-        else:
+        elif not removing:
             prefix = updated.rstrip() + "\n\n" if updated.strip() else ""
             updated = prefix + f"[{section}]\n{formatted}\n"
 
