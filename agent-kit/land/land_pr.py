@@ -293,6 +293,8 @@ if APPROVE_ONLY:
                 conclusion and conclusion.upper() not in PASSING
                 or pre_ready_dod_conclusion and pre_ready_dod_conclusion.upper() not in PASSING
             )
+            if not dod_required and not fresh and not old_red:
+                break
             if time.time() > end:
                 if old_red:
                     sys.exit(f"STOP: dod/ready-for-review still red and not re-run since ready: {summary}")
