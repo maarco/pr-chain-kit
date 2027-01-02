@@ -252,6 +252,7 @@ def claim(number, lifecycle=ClaimLifecycle.CLAIMED, wake=None, kind=ResourceKind
         handoff_operation_id: object = None
         linked_resources: tuple = ()
         operation_id: str = "op"
+        heartbeat_at_utc_ms: int = 0
 
     resource = ResourceIdentity("o/r", kind, number)
     return NS(record=Record(resource, f"g{number}", "run", lifecycle, wake), oid="oid", ref=resource.ref)
@@ -263,7 +264,8 @@ class VerifyTests(Case):
         claims = {s.record.resource: s for s in [mine, *others]}
         authority = NS(
             store=Store([{"resource": s.record.resource.to_dict(), "generation": s.record.generation} for s in others]),
-            read=claims.get, verify=lambda *a: True, release=lambda *a, **k: None)
+            read=claims.get, verify=lambda *a: True, release=lambda *a, **k: None,
+            heartbeat_interval_seconds=900, missed_heartbeat_count=3, _utc_ms_clock=lambda: 0)
         ctx = NS(pc=self.pc(), limits={"prs_at_once": limit, "max_open_prs": -1}, why="",
                  shared=NS(pr_snapshot=mine, pr_number=9, handoff=False))
         with patch.object(shared_steps, "_authority", return_value=authority), \

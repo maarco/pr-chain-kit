@@ -1054,6 +1054,9 @@ def _verify(ctx, kind, *, delay=True):
                 for held_kind, held_number in counted.get("on_hold", ()):
                     place_log.note(ctx.pc, held_kind, held_number, place_log.GAVE_BACK,
                                    "it is on the hold list and only waits for CI checks", report=counted)
+                for silent_kind, silent_number in counted.get("silent", ()):
+                    place_log.note(ctx.pc, silent_kind, silent_number, place_log.GAVE_BACK,
+                                   "its job has shown no sign of life since before a takeover was due", report=counted)
             except Exception as exc:  # noqa: BLE001 -- capacity needs confirmed authority and GitHub reads
                 ctx.why = f"repository capacity could not be verified: {str(exc)[:150]}"
                 for released_kind, released_number in counted.get("released", ()):

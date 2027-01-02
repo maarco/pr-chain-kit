@@ -3,9 +3,12 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from dataclasses import replace
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import test_issue_728_place_log as places
 from shared_authority import (
     GITHUB_RESET_SECONDS,
     GitPushRefStore,
@@ -83,6 +86,16 @@ class DeadJobPlace(unittest.TestCase):
         self.assertIsNone(self.taken())
         self.authority.heartbeat(dead.record.resource, dead.record.generation, dead.record.run_id)
         self.assertEqual(self.taken(), 1)
+
+
+class DeadJobLog(places.Case):
+    def test_the_place_log_says_why_the_place_is_free(self):
+        dead = places.claim(1)
+        dead.record = replace(dead.record, heartbeat_at_utc_ms=-TAKEOVER_MS - 1)
+        self.assertIs(places.VerifyTests.verify(self, [dead], 1), True)
+        gone, took = self.lines()
+        self.assertIn("PR #1 | gave its place back | its job has shown no sign of life since before a takeover was due", gone)
+        self.assertIn("PR #9 | took a place", took)
 
 
 if __name__ == "__main__":
