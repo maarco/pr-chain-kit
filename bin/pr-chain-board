@@ -864,9 +864,9 @@ def refresh_pick():
                     rows.append(dict(pr=int(m.group(1)), size=int(m.group(2)), state=m.group(3), ui=m.group(4) == "UI",
                                      author=m.group(5), owner=m.group(6).strip()))
                     continue
-                m = re.fullmatch(r"urgent issues ahead of #(\d+): (\d+) \((.*?)\)", ln.strip())
+                m = re.fullmatch(r"urgent issues ahead of #(\d{1,18})(?!\d): (\d{1,18})(?!\d) \((.*?)\)", ln.strip())
                 if m:
-                    numbers = [int(number) for number in re.findall(r"#(\d+)", m.group(3))]
+                    numbers = [int(number) for number in re.findall(r"#(\d{1,18})(?!\d)", m.group(3))]
                     if len(numbers) == int(m.group(2)):
                         issue_ahead_pr, issue_ahead = int(m.group(1)), numbers
             pick_cache.update(rows=rows, issue_ahead_pr=issue_ahead_pr, issue_ahead=issue_ahead)
