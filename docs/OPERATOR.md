@@ -304,7 +304,7 @@ Pass a default branch beginning with dashes using the equals form, such as `pr-c
 
 ```bash
 pr-chain init                 # configure pr-chain and check setup requirements
-pr-chain init --dry-run       # preview setup without writing files
+pr-chain init --dry-run       # preview setup without writing files (or let an agent do setup: /pr-chain:setup, see README "Guided setup")
 pr-chain init --detect        # print the detected repo, accounts and checks as JSON; writes nothing
 pr-chain init --yes --approver NAME --ui off  # never asks; fails naming what is missing (see init --help)
 pr-chain init DIR             # write the configuration folder somewhere else; select it with PR_CHAIN_CONFIG=DIR/config.json
@@ -335,7 +335,8 @@ pr-chain path                 # where the kit's own files live
 
 The loop refreshes the board's read-only diagnostic snapshot every five minutes. The Problems section shows its age,
 hides old waiting-for-person findings while the snapshot is stale, and reports when the last refresh failed. When the
-open-PR list is unavailable, recent waiting-for-person findings remain visible as unverified until a current list arrives.
+open-PR list is unavailable, incomplete, refreshing, stale, failed, or unknown, recent waiting-for-person findings are
+hidden and marked unverified until a current list arrives. The saved `doctor.json` report remains unchanged for audit.
 An unrepresentable saved refresh timestamp is ignored so it cannot prevent the snapshot from rendering.
 Running `pr-chain doctor` without `--read-only` keeps its existing state repair, label cleanup, notification, and
 worktree cleanup behavior.
