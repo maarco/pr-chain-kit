@@ -4,6 +4,7 @@ import importlib.machinery
 import importlib.util
 import os
 import shlex
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -26,6 +27,8 @@ class CommitChecks(unittest.TestCase):
         loader = importlib.machinery.SourceFileLoader("pc834", str(ROOT / "bin/pr-chain"))
         pc = self.pc = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
         loader.exec_module(pc)
+        # The cached config keeps the first test's work folder. A round folder is renamed to a name with the second in it.
+        shutil.rmtree(pc.WORK / "prs", ignore_errors=True)
         self.origin = self.root / "origin.git"
         subprocess.run(["git", "init", "-q", "--bare", str(self.origin)], check=True)
         subprocess.run(["git", "init", "-q", "-b", "main", str(self.wt)], check=True)
