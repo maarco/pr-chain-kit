@@ -56,8 +56,8 @@ class Page:
     def evaluate(self, *_args):
         return False
 
-    def screenshot(self, **_kwargs):
-        pass
+    def screenshot(self, **kwargs):
+        Path(kwargs["path"]).write_bytes(Path(kwargs["path"]).name.encode())
 
 
 class Context:

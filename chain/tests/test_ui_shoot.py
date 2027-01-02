@@ -30,6 +30,7 @@ class Page:
 
     def screenshot(self, **kwargs):
         self.shots.append(kwargs)
+        Path(kwargs["path"]).write_bytes(Path(kwargs["path"]).name.encode())
 
 
 class Context:

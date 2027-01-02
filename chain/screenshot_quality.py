@@ -10,6 +10,7 @@ VALID_DEPTHS = {0: (1, 2, 4, 8, 16), 2: (8, 16), 3: (1, 2, 4, 8), 4: (8, 16), 6:
 ADAM7 = ((0, 0, 8, 8), (4, 0, 8, 8), (0, 4, 4, 8), (2, 0, 4, 4), (0, 2, 2, 4), (1, 0, 2, 2), (0, 1, 1, 2))
 BLANK_REASON = "blank or unreadable"
 UNCHECKED_REASON = "screenshot format not checkable (16-bit or interlaced PNG); re-shoot as an 8-bit non-interlaced PNG"
+IDENTICAL_THEME_REASON = "dark and light screenshots are identical"
 
 
 def expected_data_size(width, height, bits_per_pixel, interlace):
@@ -169,14 +170,29 @@ def screenshot_color_count(path, limit=5):
 
 def screenshot_problems(shots):
     """Map each PNG name that cannot pass as evidence to its reason. None (a valid PNG this reader cannot decode) is never
-    blank and never accepted: it gets UNCHECKED_REASON, so the gate and the review hold it."""
+    blank and never accepted: it gets UNCHECKED_REASON, so the gate and the review hold it. Identical dark/light pairs
+    also fail because they do not show that both themes were reviewed."""
     problems = {}
-    for path in sorted(Path(shots).glob("*.png")):
+    paths = sorted(Path(shots).glob("*.png"))
+    for path in paths:
         count = screenshot_color_count(path)
         if count is None:
             problems[path.name] = UNCHECKED_REASON
         elif count < 5:
             problems[path.name] = BLANK_REASON
+    for dark in paths:
+        if not dark.name.endswith("-dark.png"):
+            continue
+        light = dark.with_name(dark.name[:-len("-dark.png")] + "-light.png")
+        if not light.is_file():
+            continue
+        try:
+            identical = dark.read_bytes() == light.read_bytes()
+        except OSError:
+            continue
+        if identical:
+            problems.setdefault(dark.name, IDENTICAL_THEME_REASON)
+            problems.setdefault(light.name, IDENTICAL_THEME_REASON)
     return problems
 
 
