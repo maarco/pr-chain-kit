@@ -62,16 +62,17 @@ def read_decision(path, issue_number):
     return result
 
 
-def apply_decision(decision, issue_number, *, get_issue, get_pr, comment, close, expected_updated_at=None):
+def apply_decision(decision, issue_number, *, get_issue, get_pr, comment, close, still_the_same=None):
     """Apply a reviewed result with current GitHub state, returning the workflow route.
 
-    The caller supplies ownership-checked, retryable publication functions.
+    The caller supplies ownership-checked, retryable publication functions, and `still_the_same`: whether the issue
+    read now still is what the review read.
     """
     outcome = decision["outcome"]
     current = get_issue(issue_number)
     if current.get("state", "").upper() != "OPEN":
         return "closed"
-    if expected_updated_at is not None and current.get("updatedAt") != expected_updated_at:
+    if still_the_same is not None and not still_the_same(current):
         return "retry"
     if outcome == "BUILD":
         return "build"
@@ -92,7 +93,7 @@ def apply_decision(decision, issue_number, *, get_issue, get_pr, comment, close,
 
 
 def review_issue(issue_number, result_path, *, run_review, get_issue, get_pr, comment, close,
-                 expected_updated_at=None):
+                 still_the_same=None):
     """Run the review and apply its decision only after a successful result."""
     result_path.unlink(missing_ok=True)
     result = run_review()
@@ -101,5 +102,5 @@ def review_issue(issue_number, result_path, *, run_review, get_issue, get_pr, co
     decision = read_decision(result_path, issue_number)
     return apply_decision(
         decision, issue_number, get_issue=get_issue, get_pr=get_pr,
-        comment=comment, close=close, expected_updated_at=expected_updated_at,
+        comment=comment, close=close, still_the_same=still_the_same,
     )

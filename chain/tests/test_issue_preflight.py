@@ -130,7 +130,7 @@ def test_issue_changed_during_review_is_retried():
         {"outcome": "CLOSE_FIXED"}, 10,
         get_issue=lambda _: {"state": "OPEN", "updatedAt": "new"},
         get_pr=lambda _: {}, comment=lambda *args: calls.append(args),
-        close=lambda *args: calls.append(args), expected_updated_at="old",
+        close=lambda *args: calls.append(args), still_the_same=lambda issue: issue["updatedAt"] == "old",
     )
     assert result == "retry"
     assert calls == []

@@ -315,13 +315,14 @@ SHARED_ACTIVE_WORKTREE = None
 SHARED_ACTIVE_AGENT_PID = None
 SHARED_ACTIVE_LOCK = threading.RLock()
 SHARED_ACTIVE_WORKER = (None, None)
-MARK = "<!-- pr-chain:"                     # every comment the chain posts starts with this, so it is never read as human feedback
+MARK = "<!-- pr-chain:"                     # chain comments use this prefix; chain_wrote checks their known formats
 EVENT_MARK = "<!-- pr-chain-event:"          # shared_visibility ends each status comment of the shared workflow with this
+CHAIN_COMMENT_END = "<!-- pr-chain:comment-end -->"
 
 
 def chain_wrote(body):
     """True for text the chain or one of its agents posted: never a person's feedback (#484)."""
-    if MARK in body or "<!-- agent-note -->" in body:
+    if "<!-- agent-note -->" in body:
         return True
     event_status = (
         r"(?:confirmed checkpoint for (?:issue|pr) #\d+|"
@@ -333,7 +334,36 @@ def chain_wrote(body):
         + re.escape(EVENT_MARK)
         + r"[0-9a-f]{64} -->"
     )
-    return re.fullmatch(event_status, body, re.DOTALL) is not None
+    if re.fullmatch(event_status, body, re.DOTALL):
+        return True
+    return any(re.fullmatch(pattern, body, re.DOTALL) for pattern in (
+        r"\A<!-- pr-chain:verdict -->\n"
+        r"Independent review, pinned head [0-9a-f]{12}, base [0-9a-f]{12}: (?:PASS|FAIL)\n\n"
+        r"[\s\S]*\n\n<!-- pr-chain:comment-end -->",
+        r"\A<!-- pr-chain:ui-verdict -->\n"
+        r"UI review, pinned head [0-9a-f]{12}: (?:PASS|FAIL)\n\n"
+        r"[\s\S]*\n\n<!-- pr-chain:comment-end -->",
+        r"\A<!-- pr-chain:human-gate head=[0-9a-f]{40}(?: kind=dependency)? -->\n"
+        r"(?:The UI review passed at [0-9a-f]{12}\."
+        r"|Dependency review and audit passed at [0-9a-f]{12} \()"
+        r"[\s\S]*\n\n<!-- pr-chain:comment-end -->",
+        r"\A<!-- pr-chain:needs-person -->\n"
+        r"\*\*`pr-chain` applied `[^`\n]+`\*\*\n\n"
+        r"- \*\*Added by:\*\* `pr-chain` \(`[^`\n]+`\)\n"
+        r"- \*\*Label change:\*\* [^\n]+\n"
+        r"[\s\S]*\n\n<!-- pr-chain:comment-end -->\n?",
+        r"\A<!-- pr-chain:issue-handoff -->\n"
+        r"\*\*`pr-chain` stopped on this issue \(`(?:BUILD-FAILED|BLOCKED)`\)\*\*\n\n"
+        r"- \*\*Actor:\*\* `pr-chain` issue builder \(`(?:BUILD-FAILED|BLOCKED)`\)\n"
+        r"- \*\*Status change:\*\* [^\n]+\n"
+        r"(?:- \*\*Branch:\*\* [^\n]+\n)?"
+        r"- \*\*Why:\*\* [\s\S]*\n"
+        r"- \*\*Next step:\*\* (?:retry|Address the blocker above \(or clarify the issue\), then clear the stopped state or run `pr-chain issue \d+` to retry\.)\n"
+        r"(?:\n?<!-- pr-chain:comment-end -->\n?)?",
+        r"\A<!-- pr-chain:stuck head=[0-9a-f]{40} -->\n"
+        r"The chain stopped on this PR: it .+ with new findings in the same area"
+        r"[\s\S]*\n\n<!-- pr-chain:comment-end -->",
+    ))
 
 
 HUMAN_LABEL = CFG.human_label
@@ -1417,7 +1447,7 @@ def post_needs_person_comment(pr, prev_label, label, st):
         f"- **Label change:** {transition}\n"
         f"- **Head:** {' · '.join(head_bits)}\n"
         f"- **Why:** {clean_why}\n"
-        f"- **Next step:** {next_step}\n"
+        f"- **Next step:** {next_step}\n\n{CHAIN_COMMENT_END}\n"
     )
     res = sh("gh", "pr", "comment", str(pr), "-R", REPO, "--body", body)
     if res.returncode == 0:
@@ -4245,7 +4275,8 @@ def post_verdict(pr, kind, head, main, vp):
     key = f"{kind}@{head}@{verdict}"
     if key in posted:
         return
-    body = f"{MARK}verdict -->\nIndependent review, pinned head {head[:12]}, base {main[:12]}: {verdict}\n\n{scrub(vp.read_text())}"
+    body = (f"{MARK}verdict -->\nIndependent review, pinned head {head[:12]}, base {main[:12]}: {verdict}\n\n"
+            f"{scrub(vp.read_text())}\n\n{CHAIN_COMMENT_END}")
     if sh("gh", "pr", "comment", str(pr), "-R", REPO, "--body", body).returncode == 0:
         set_state(pr, posted=(posted + [key])[-40:])
 
@@ -5913,6 +5944,7 @@ def post_issue_handoff_comment(n, prev_status, status, why, st):
         lines.append(f"- **Branch:** `{branch}`" + (f" (base `{base[:12]}`)" if base else ""))
     lines.append(f"- **Why:** {clean_why}")
     lines.append(f"- **Next step:** Address the blocker above (or clarify the issue), then clear the stopped state or run `pr-chain issue {n}` to retry.")
+    lines.append(CHAIN_COMMENT_END)
     res = sh("gh", "issue", "comment", str(n), "-R", REPO, "--body", scrub("\n".join(lines) + "\n"))
     if res.returncode == 0:
         posted.append(key)
@@ -6293,6 +6325,20 @@ def pick_issue(a=None):
     return free[0]["number"] if free else None
 
 
+ISSUE_FIELDS = "number,title,body,state,updatedAt,comments,labels"
+
+
+def issue_said(issue):
+    """What others say on an issue: its text, labels and comments, without what the chain adds while it works (#1307).
+    `updatedAt` cannot tell them apart. An agent note counts: it can hold new facts."""
+    comments = [row["body"] for row in issue.get("comments") or []
+                if "<!-- agent-note -->" in row["body"]
+                or not (is_our_author((row.get("author") or {}).get("login")) and chain_wrote(row["body"]))]
+    return (issue.get("title"), issue.get("body"),
+            sorted(row["name"] for row in issue.get("labels") or [] if not row["name"].startswith("pr-chain/")),
+            comments)
+
+
 def preflight_issue(n, a, directory, main, *, model_role="review"):
     """Review whether an issue still needs a build before invoking the builder."""
     import issue_preflight
@@ -6302,7 +6348,7 @@ def preflight_issue(n, a, directory, main, *, model_role="review"):
     preflight = directory / "preflight"
     preflight.mkdir(parents=True, exist_ok=True)
     worktree = wt_for(preflight)  # the read-only sandbox checks exactly this path, so the review runs there (#422)
-    issue = gh_json("issue", "view", str(n), "-R", REPO, "--json", "number,title,body,state,updatedAt,comments")
+    issue = gh_json("issue", "view", str(n), "-R", REPO, "--json", ISSUE_FIELDS)
     if (not isinstance(issue, dict) or issue.get("number") != n
             or issue.get("state") != "OPEN" or not isinstance(issue.get("updatedAt"), str)
             or not issue["updatedAt"]):
@@ -6324,7 +6370,7 @@ def preflight_issue(n, a, directory, main, *, model_role="review"):
     )
 
     def get_issue(number):
-        return gh_json("issue", "view", str(number), "-R", REPO, "--json", "number,state,updatedAt")
+        return gh_json("issue", "view", str(number), "-R", REPO, "--json", ISSUE_FIELDS)
 
     def get_pr(number):
         return gh_json("pr", "view", str(number), "-R", REPO, "--json", "number,state")
@@ -6359,10 +6405,18 @@ def preflight_issue(n, a, directory, main, *, model_role="review"):
             raise issue_preflight.InvalidDecision("issue building stopped during pre-build review")
         return result
 
+    def still_the_same(now):
+        if issue_said(now) != issue_said(issue):
+            return False
+        old_comments = {row["id"]: row.get("body") for row in issue.get("comments") or [] if row.get("id") is not None}
+        now_comments = {row["id"]: row.get("body") for row in now.get("comments") or [] if row.get("id") is not None}
+        missing = object()
+        return all(now_comments.get(comment_id, missing) == body for comment_id, body in old_comments.items())
+
     return issue_preflight.review_issue(
         n, result, run_review=run_review,
         get_issue=get_issue, get_pr=get_pr, comment=post_comment, close=close_issue,
-        expected_updated_at=issue.get("updatedAt"),
+        still_the_same=still_the_same,
     )
 
 
@@ -7204,7 +7258,8 @@ def ui_review(pr, rnd, head, a, extra=None):
     if verdict and not a.no_post:
         file_followups(pr, vp, area="area/webui")  # on any verdict: an unrelated problem is an issue whether the PR passes or not
         sh("gh", "pr", "comment", str(pr), "-R", REPO, "--body",
-           f"{MARK}ui-verdict -->\nUI review, pinned head {head[:12]}: {verdict}\n\n{scrub(vp.read_text())}")
+           f"{MARK}ui-verdict -->\nUI review, pinned head {head[:12]}: {verdict}\n\n"
+           f"{scrub(vp.read_text())}\n\n{CHAIN_COMMENT_END}")
     return verdict, vp, head
 
 
@@ -7278,7 +7333,7 @@ def human_gate(pr, head, ui_vp, a):
     lead = f"The UI review passed at {head[:12]}. Screenshots of the changed screens ({len(pngs)} images; widths: {width_text}):{term}"
     body = (f"{MARK}human-gate head={head} -->\n{lead}\n\n{imgs}{not_shown}\n\n{scrub(summary)}\n\n"
             f"To approve, add the `{HUMAN_LABEL}` label. To ask for changes, comment here; a fixer picks the comment up on the next "
-            f"`pr-chain resume`.")
+            f"`pr-chain resume`.\n\n{CHAIN_COMMENT_END}")
     if sh("gh", "label", "list", "-R", REPO, "--search", HUMAN_LABEL, "--json", "name", "--jq", ".[].name").stdout.split().count(HUMAN_LABEL) == 0:
         sh("gh", "label", "create", HUMAN_LABEL, "-R", REPO, "--color", "0e8a16", "--description", "A person approved the screenshots; the chain may land it")
     c = sh("gh", "pr", "comment", str(pr), "-R", REPO, "--body", body, check=True)
@@ -7328,7 +7383,7 @@ def dependency_human_gate(pr, head, dep, review_vp, a):
         f"To approve and land, add the `{HUMAN_LABEL}` label (or click **Approve Update** on the board). "
         f"To ask for changes, comment here; a fixer picks the comment up on the next `pr-chain resume`."
     )
-    body = "\n\n".join(parts)
+    body = "\n\n".join(parts) + f"\n\n{CHAIN_COMMENT_END}"
     if sh("gh", "label", "list", "-R", REPO, "--search", HUMAN_LABEL, "--json", "name", "--jq", ".[].name").stdout.split().count(HUMAN_LABEL) == 0:
         sh("gh", "label", "create", HUMAN_LABEL, "-R", REPO, "--color", "0e8a16", "--description", "A person approved the human gate; the chain may land it")
     c = sh("gh", "pr", "comment", str(pr), "-R", REPO, "--body", body, check=True)
