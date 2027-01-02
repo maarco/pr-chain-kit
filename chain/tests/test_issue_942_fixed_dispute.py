@@ -128,6 +128,7 @@ class FixedDispute(unittest.TestCase):
 
     def test_long_dispute_status_keeps_per_finding_evidence(self):
         finding = "- P3 large-report:0 - existing commit order cannot be changed"
+        self.verdict.write_text(f"FAIL\nhead {self.head}\nFindings:\n{finding}\n", encoding="utf-8")
         report = f"Finding: {finding}\nTriage: DISPUTED\nEvidence: {EVIDENCE}\nChecks:\n"
         self.report_dir.joinpath("fix-report.md").write_text(report + "x" * 4000 + "\nDISPUTE\n", encoding="utf-8")
 
