@@ -3706,6 +3706,19 @@ def fold_timeout():
                         for c in checks) + 120)
 
 
+def fold_known_slow():
+    """{test file: time} of the files that main alone could not finish on this host in the last 7 days. Running such a
+    file again costs two full limits and shows nothing new, so fold.py leaves it to required CI (#1316)."""
+    import report  # noqa: E402 - chain/ is on sys.path; read-only
+    week_ago = time.strftime("%Y-%m-%dT%H:%M:%S", time.localtime(time.time() - 7 * 86400))
+    known = {}
+    for row in report.load_ledger(LEDGER)[0]:
+        if (row.get("stage") == "fold-main-red" and str(row.get("main")).startswith("timed out after")
+                and str(row.get("ts")) >= week_ago and row.get("test")):
+            known[str(row["test"])] = str(row["ts"])
+    return known
+
+
 def record_fold_flakes(pr, output):
     """Record successful single-file reruns and reuse the issue for each file."""
     lines = output.splitlines()
@@ -3785,7 +3798,8 @@ def fold(pr, info, *, force=False):
         heal_train(train)
         limit = fold_timeout()
         env = dict(os.environ, KIT_TRAIN=str(train), PR_CHAIN_FOLD_LIMIT=str(limit),
-                   PR_CHAIN_FOLD_SLOT_WAIT_LIMIT=str(CHECK_SLOT_WAIT))
+                   PR_CHAIN_FOLD_SLOT_WAIT_LIMIT=str(CHECK_SLOT_WAIT),
+                   PR_CHAIN_KNOWN_SLOW=json.dumps(fold_known_slow()))
         p = sh(sys.executable, str(ROOT / "agent-kit" / "land" / "fold.py"), str(pr), "--push",
                timeout=limit + CHECK_SLOT_WAIT, env=env)
         if p.returncode == 0:
