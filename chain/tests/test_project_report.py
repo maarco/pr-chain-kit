@@ -48,6 +48,30 @@ def test_markdown_export_summarizes_success_and_rework(tmp_path):
     assert "Issue #7" in result
 
 
+def test_markdown_export_handles_list_model_value(tmp_path):
+    (tmp_path / "ledger.jsonl").write_text(json.dumps({
+        "stage": "agent", "model": ["x"], "role": "review", "pr": 7,
+        "ts": "2026-01-01T00:00:00Z",
+    }) + "\n")
+    output = io.StringIO()
+
+    assert report.run(tmp_path, export="markdown", use_git=False, out=output) == 0
+
+    assert "- ['x'] / review: 1 runs;" in output.getvalue()
+
+
+def test_markdown_export_handles_object_role_value(tmp_path):
+    (tmp_path / "ledger.jsonl").write_text(json.dumps({
+        "stage": "agent", "model": "codex", "role": {"unexpected": "object"}, "pr": 1,
+        "ts": "2026-01-01T00:00:00+00:00",
+    }) + "\n")
+    output = io.StringIO()
+
+    assert report.run(tmp_path, use_git=False, export="markdown", out=output) == 0
+
+    assert "- codex / {'unexpected': 'object'}: 1 runs;" in output.getvalue()
+
+
 def test_markdown_export_labels_all_unknown_group_spend_as_unknown():
     rows = report.project_rows([
         {"pr": 73, "stage": "agent", "role": "review", "model": "model-x", "secs": 4, "cost": None},
@@ -284,3 +308,26 @@ def test_csv_export_treats_overlong_ascii_issue_keys_as_unknown(tmp_path):
         "effort_actual_seconds": "9", "effort_estimate_seconds": "unknown", "cost_actual_usd": "0.5",
         "cost_estimate_usd": "unknown", "cost_status": "known", "outcome": "unknown", "rework": "false",
     }]
+
+
+def test_since_csv_export_keeps_issue_attribution_from_older_build_row(tmp_path, monkeypatch):
+    now = report._epoch("2026-12-22T12:00:00")
+    monkeypatch.setattr(report.time, "time", lambda: now)
+    entries = [
+        {"ts": "2026-12-14T12:00:00", "issue": 7, "stage": "build", "pr": 70},
+        {"ts": "2026-12-14T12:00:00", "stage": "agent", "pr": 70, "role": "build", "model": "old", "secs": 10},
+        {"ts": "2026-12-22T12:00:00", "stage": "agent", "pr": 70, "role": "review", "model": "recent", "secs": 30},
+    ]
+    (tmp_path / "ledger.jsonl").write_text("\n".join(json.dumps(row) for row in entries) + "\n")
+    output = io.StringIO()
+
+    assert report.run(tmp_path, use_git=False, since_days=7, export="csv", out=output) == 0
+
+    rows = list(csv.DictReader(io.StringIO(output.getvalue())))
+    assert [(row["issue"], row["pr"], row["model"]) for row in rows] == [("7", "70", "recent")]
+
+
+if __name__ == "__main__":
+    import pytest
+
+    raise SystemExit(pytest.main([__file__, "-q"]))

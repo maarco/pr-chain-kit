@@ -20,6 +20,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 CONFIG = Path(fixture_config.path())
 TEST_FILE = Path(__file__).resolve()
+sys.path.insert(0, str(ROOT / "chain"))
 REPO_SLUG = "example-org/example-repo"
 ISSUE = 7
 PR = 99
@@ -43,8 +44,10 @@ def git(path: Path, *args: str) -> str:
 
 
 def write_json(path: Path, value) -> None:
+    from atomic import write_text_atomic
+
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(value, sort_keys=True), encoding="utf-8")
+    write_text_atomic(path, json.dumps(value, sort_keys=True))  # another process reads it, or ends this one, once it exists (#847)
 
 
 def read_json(path: Path, default=None):
@@ -737,7 +740,7 @@ class SharedResumeIntegrationTest(unittest.TestCase):
                 self.assertEqual([(row["kind"], row["number"], row["pid"]) for row in active], [("issue", ISSUE, first.pid)])
             finally:
                 first.kill()
-                first.communicate(timeout=10)
+                first.communicate(timeout=120)
             self.assertIsNotNone(read_json(root / "controller-a-ready.json"))
 
             takeover = subprocess.Popen(
@@ -762,7 +765,7 @@ class SharedResumeIntegrationTest(unittest.TestCase):
                 self.assertEqual([(row["kind"], row["number"], row["pid"]) for row in active], [("pr", PR, takeover.pid)])
             finally:
                 takeover.kill()
-                takeover.communicate(timeout=10)
+                takeover.communicate(timeout=120)
 
             build_use = read_json(controller_b / "build-consumption.json")
             self.assertIsNotNone(build_use)

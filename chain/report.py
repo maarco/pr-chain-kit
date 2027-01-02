@@ -16,6 +16,7 @@ import statistics
 import subprocess
 import time
 from collections import Counter, defaultdict
+from datetime import datetime
 from pathlib import Path
 
 FOLLOWUP_DAYS = 14  # a fix commit on main this soon after a merge, touching the PR's files, counts as a follow-up (guess)
@@ -24,7 +25,13 @@ DAY = 86400
 
 
 def _epoch(ts):
-    """Ledger rows carry local wall-clock time (time.strftime, no zone). mktime reads it in this machine's zone."""
+    """Read offset-aware agent timestamps and legacy local wall-clock ledger timestamps."""
+    try:
+        parsed = datetime.fromisoformat(ts)
+        if parsed.tzinfo is not None:
+            return parsed.timestamp()
+    except (TypeError, ValueError, OverflowError, OSError):
+        pass
     try:
         return time.mktime(time.strptime(ts, "%Y-%m-%dT%H:%M:%S"))
     except (TypeError, ValueError, OverflowError):
@@ -174,13 +181,13 @@ def build(rows, states=None, commits=None, since=None):
                         agent_secs += secs
                 except (TypeError, ValueError, OverflowError):
                     continue
-        first = next((_epoch(r.get("ts")) for r in rs if _epoch(r.get("ts"))), None)
+        first = next((_epoch(r.get("ts")) for r in rs if _epoch(r.get("ts")) is not None), None)
         end = _epoch(final[n].get("ts"))
         merged.append({
             "pr": n,
             "review_rounds": len(reviews),
             "agent_min": round(agent_secs / 60, 1),
-            "wall_min": round((end - first) / 60, 1) if first and end else None,
+            "wall_min": round((end - first) / 60, 1) if first is not None and end is not None else None,
             "rests": sum(1 for r in rs if r.get("stage") == "end" and r.get("status") == "RESTING"),
         })
 
@@ -262,8 +269,8 @@ def git_history(checkout, branch="main", since=None):
 
 
 # A PR's commit on main: a squash ("Title (#N)") or a merge commit ("Merge pull request #N from owner/branch").
-PR_COMMIT = re.compile(r"\(#(\d+)\)\s*$|^Merge pull request #(\d+)\b")
-REVERT_PR = re.compile(r"#(\d+)\b")
+PR_COMMIT = re.compile(r"\(#(\d{1,18})(?!\d)\)\s*$|^Merge pull request #(\d{1,18})\b")
+REVERT_PR = re.compile(r"#(\d{1,18})\b")
 
 
 def followups(merged_prs, merged_ts, commits):
@@ -361,8 +368,8 @@ PROJECT_COLUMNS = ("issue", "pr", "size", "model", "role", "effort_actual_second
                    "cost_actual_usd", "cost_estimate_usd", "cost_status", "outcome", "rework")
 
 
-def project_rows(rows):
-    """Agent-level project spend rows. Unrecorded estimates, sizes, and costs stay explicitly unknown."""
+def project_rows(rows, *, since=None):
+    """Project rows use the full ledger for context; since filters exported agent runs only."""
     def valid_number(value):
         if not isinstance(value, (int, float)) or isinstance(value, bool):
             return False
@@ -403,7 +410,8 @@ def project_rows(rows):
         if key and row.get("stage") in ("fix", "ui-fix", "land-fix"):
             fixes.add(key)
         if row.get("stage") == "agent":
-            agents.append((row_index, row))
+            if since is None or (_epoch(row.get("ts")) or 0) >= since:
+                agents.append((row_index, row))
             if valid_issue_key:
                 agent_issue = int(issue_key)
                 pending_issue_agents.setdefault(agent_issue, []).append(row_index)
@@ -422,7 +430,8 @@ def project_rows(rows):
         secs = row.get("secs")
         result.append({
             "issue": issue, "pr": pr if pr is not None else "unknown",
-            "size": "unknown", "model": row.get("model") or "unknown", "role": row.get("role") or "unknown",
+            "size": "unknown", "model": str(row.get("model") or "unknown"),
+            "role": str(row.get("role") or "unknown"),
             "effort_actual_seconds": secs if valid_number(secs) else "unknown",
             "effort_estimate_seconds": "unknown", "cost_actual_usd": actual_cost if valid_number(actual_cost) else "unknown",
             "cost_estimate_usd": "unknown", "cost_status": "known" if valid_number(actual_cost) else "unknown",
@@ -484,9 +493,7 @@ def run(work, *, as_json=False, since_days=None, checkout=None, branch="main", u
     out = out or sys.stdout
     rows, bad = load_ledger(Path(work, "ledger.jsonl"))
     if export:
-        if since is not None:
-            rows = [row for row in rows if (_epoch(row.get("ts")) or 0) >= since]
-        project = project_rows(rows)
+        project = project_rows(rows, since=since)
         if export == "csv":
             writer = csv.DictWriter(out, fieldnames=PROJECT_COLUMNS, lineterminator="\n")
             writer.writeheader()

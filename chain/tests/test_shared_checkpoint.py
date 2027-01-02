@@ -157,6 +157,7 @@ def make_finish_context(root, repo, authority, resource, policy, info, head, run
         branch_head=lambda value: value["headRefOid"],
         fetch=lambda _info: None,
         log=lambda _message: None,
+        scrub=str,
         ledger=lambda **_fields: None,
         set_shared_owner=lambda _owner: None,
     )
@@ -228,6 +229,91 @@ class SharedCheckpointTest(unittest.TestCase):
         self.addCleanup(self.tempdir.cleanup)
         self.tmp = Path(self.tempdir.name)
         self.resource = ResourceIdentity("example/project", ResourceKind.ISSUE, 7)
+
+    def test_await_human_finalization_keeps_the_gate_reason(self):
+        flow_path = Path(__file__).resolve().parents[1] / "flow.json"
+        means = json.loads(flow_path.read_text(encoding="utf-8"))["end_states"]["AWAIT-HUMAN"]["means"]
+        long_dependency_reason = (
+            "dependency human gate posted at cccccccc (major version bump ("
+            + "a" * 180
+            + " 1.0.0 -> 2.0.0); comment 779); add the human-approved label or comment"
+        )
+        self.assertGreater(len(long_dependency_reason), 200)
+
+        cases = (
+            (470, "dependency human gate posted at cccccccc (major version bump; comment 777)"),
+            (471, "screenshots posted at dddddddd (comment 778); add the human-approved label or comment"),
+            (472, long_dependency_reason),
+        )
+        for number, gate_reason in cases:
+            with self.subTest(number=number):
+                _remote, repo, resource, head, _workflow, policy, _version, authority, info = (
+                    make_pr_claim_fixture(self.tmp / f"await-human-{number}", number)
+                )
+                state = {
+                    "status": "AWAIT-HUMAN",
+                    "head": head,
+                    "gate_head": head,
+                    "why": gate_reason,
+                }
+                ctx, state_path = make_finish_context(
+                    self.tmp / f"await-human-host-{number}",
+                    repo,
+                    authority,
+                    resource,
+                    policy,
+                    info,
+                    head,
+                    "run-a",
+                    state,
+                )
+                ctx.why = ""
+                closing_comments = []
+                logs = []
+                ctx.pc.log = logs.append
+
+                def record_visibility(
+                    _ctx,
+                    _owner,
+                    _key,
+                    *,
+                    stage=None,
+                    message=None,
+                    _comments=closing_comments,
+                    **_kwargs,
+                ):
+                    if message:
+                        _comments.append(message)
+                    return True
+
+                with patch.object(
+                    shared_steps,
+                    "_visibility",
+                    record_visibility,
+                ):
+                    self.assertEqual(
+                        shared_steps.finish(
+                            ctx,
+                            "AWAIT-HUMAN",
+                            {"group": "waiting", "means": means},
+                        ),
+                        "AWAIT-HUMAN",
+                        logs,
+                    )
+
+                saved = json.loads(state_path.read_text(encoding="utf-8"))
+                self.assertEqual(saved["why"], gate_reason)
+                self.assertEqual(authority.read(resource).record.park_reason, gate_reason)
+                run_comments = [
+                    message
+                    for message in closing_comments
+                    if message and message.startswith("shared run ended with AWAIT-HUMAN:")
+                ]
+                self.assertEqual(len(run_comments), 1)
+                self.assertIn(gate_reason, run_comments[0])
+
+        self.assertIn("screenshot", means.lower())
+        self.assertIn("dependency update", means.lower())
 
     def test_resting_finalization_records_and_doubles_same_head_backoff(self):
         _, repo, resource, head, _, policy, config_version, authority, info = make_pr_claim_fixture(
@@ -385,7 +471,7 @@ class SharedCheckpointTest(unittest.TestCase):
         self.assertEqual((repo / ".git" / "index").read_bytes(), before_index)
         self.assertEqual(git(repo, "status", "--porcelain=v1"), before_status)
         self.assertEqual(
-            git(repo, "rev-parse", f"{checkpoint.commit_oid}^"), before_head
+            git(repo, "rev-parse", f"{checkpoint.commit_oid}^2^^"), before_head
         )
         valid = validate_checkpoint(
             repo,
@@ -435,6 +521,41 @@ class SharedCheckpointTest(unittest.TestCase):
             )
         )
         self.assertNotIn("ignored.data", status)
+
+    def test_restore_accepts_additive_manifest_field(self):
+        repo = make_repo(self.tmp / "repo")
+        (repo / "plain.txt").write_text("saved work\n", encoding="utf-8")
+        canonical_json = shared_checkpoint._canonical_json
+
+        def serialize_with_new_field(value):
+            if isinstance(value, dict) and "schema_version" in value:
+                value = dict(value)
+                value["new_optional_field"] = "manifest extension"
+            return canonical_json(value)
+
+        with patch.object(
+            shared_checkpoint, "_canonical_json", side_effect=serialize_with_new_field
+        ):
+            checkpoint = capture(
+                repo, self.resource, workflow_state={"saved": True}
+            )
+
+        restored = restore_checkpoint(
+            repo,
+            checkpoint.commit_oid,
+            self.tmp / "restored-with-additive-manifest-field",
+            repository="example/project",
+            resource=self.resource,
+            generation="generation-1",
+            run_id="run-1",
+        )
+        self.assertEqual(
+            (restored.worktree / "plain.txt").read_text(encoding="utf-8"),
+            "saved work\n",
+        )
+        self.assertEqual(
+            restored.manifest["new_optional_field"], "manifest extension"
+        )
 
     def test_staged_private_path_is_removed_from_checkpoint_tree(self):
         repo = make_repo(self.tmp / "repo")
@@ -576,6 +697,88 @@ class SharedCheckpointTest(unittest.TestCase):
             publish_checkpoint(authority, self.resource, snapshot, checkpoint_ref=ref, expected_checkpoint_oid=None)
         self.assertIsNone(authority.store.read_ref(ref))
         self.assertIsNone(authority.read(self.resource).record.checkpoint_oid)
+
+    def test_changed_prompt_filenames_do_not_prevent_checkpoint_resume(self):
+        repo = make_repo(self.tmp / "prompt-change")
+        resource = self.resource
+        old_prompt = self.tmp / "old-prompt.md"
+        new_prompt = self.tmp / "renamed-prompt.md"
+        old_prompt.write_text("old instructions\n", encoding="utf-8")
+        new_prompt.write_text("current instructions\n", encoding="utf-8")
+        manifest = {
+            "prompts": {"templates": {"old-prompt": "prompts/old-prompt.md"}},
+            "settings": {},
+        }
+        with patch.object(
+            shared_steps.config, "SHARED_PROMPTS", {"old-prompt.md": old_prompt}
+        ), patch.object(shared_steps.config.CFG, "field_guide", None):
+            saved_version = shared_steps.checkpoint_config_version(manifest)
+        (repo / "mixed.txt").write_text("saved work\n", encoding="utf-8")
+        checkpoint = capture_checkpoint(
+            repo,
+            repository=resource.repository,
+            resource=resource,
+            generation="generation-1",
+            run_id="run-1",
+            stage="BUILD",
+            config_version=saved_version,
+        )
+        owner = SimpleNamespace(
+            snapshot=object(),
+            authority=object(),
+            resource=resource,
+            number=resource.number,
+            kind="issue",
+        )
+        ctx = SimpleNamespace(
+            pc=SimpleNamespace(
+                DRY=False,
+                WORK=self.tmp,
+                WT_ROOT=self.tmp / "worktrees",
+            ),
+            shared=SimpleNamespace(
+                verified=True,
+                owner=owner,
+                workflow={},
+                config=manifest,
+            ),
+            counts={},
+        )
+
+        def restore_saved_checkpoint(
+            _authority, _owner_snapshot, _resource, _destination, *, worktree_root, **_kwargs
+        ):
+            return restore_checkpoint(
+                repo,
+                checkpoint.commit_oid,
+                Path(worktree_root) / "prompt-change",
+                repository=resource.repository,
+                resource=resource,
+                generation="generation-1",
+                run_id="run-1",
+            )
+
+        with patch.object(
+            shared_steps.config,
+            "SHARED_PROMPTS",
+            {"renamed-prompt.md": new_prompt},
+        ), patch.object(
+            shared_checkpoint,
+            "restore_for_resource",
+            side_effect=restore_saved_checkpoint,
+        ):
+            current_version = shared_steps.checkpoint_config_version(manifest)
+            self.assertNotEqual(current_version, saved_version)
+            result = shared_steps._restore(ctx, "issue")
+
+        self.assertEqual(result, "restored", ctx.why if hasattr(ctx, "why") else "")
+        self.assertEqual(ctx.shared.restored_stage, "BUILD")
+        self.assertEqual(
+            (ctx.shared.restored_checkpoint.worktree / "mixed.txt").read_text(
+                encoding="utf-8"
+            ),
+            "saved work\n",
+        )
 
     def test_changed_required_checks_do_not_strand_a_checkpoint(self):
         repo = make_repo(self.tmp / "required-check-change")
@@ -1126,7 +1329,7 @@ class SharedCheckpointTest(unittest.TestCase):
             )
 
         current = authority.read(resource)
-        self.assertEqual(current.record.lifecycle.value, "working")
+        self.assertEqual(current.record.lifecycle.value, "released")  # not parked, and no place is held (#763)
         self.assertIsNone(current.record.checkpoint_oid)
 
     def test_final_park_survives_a_configuration_change(self):
@@ -1215,7 +1418,7 @@ class SharedCheckpointTest(unittest.TestCase):
             )
 
         current = authority.read(resource)
-        self.assertEqual(current.record.lifecycle.value, "working")
+        self.assertEqual(current.record.lifecycle.value, "released")  # not parked, and no place is held (#763)
         self.assertIsNone(current.record.checkpoint_oid)
         self.assertTrue(any("PR head changed" in message for message in logs), logs)
         self.assertEqual(

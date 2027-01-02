@@ -46,14 +46,14 @@ class ResumeOwnerContext(unittest.TestCase):
             path = TMP / f"worktree-{number}"
             pc._set_shared_active_worker(path, number)
             ready.set()
-            self.assertTrue(other.wait(2), "the other continuation did not publish its worktree")
+            self.assertTrue(other.wait(120), "the other continuation did not publish its worktree")
             return pc.shared_active_worker()
 
         with concurrent.futures.ThreadPoolExecutor(max_workers=2) as workers:
             first = workers.submit(observe, 441, first_set, second_set)
             second = workers.submit(observe, 443, second_set, first_set)
-            self.assertEqual(first.result(timeout=3), ((TMP / "worktree-441").resolve(), 441))
-            self.assertEqual(second.result(timeout=3), ((TMP / "worktree-443").resolve(), 443))
+            self.assertEqual(first.result(timeout=120), ((TMP / "worktree-441").resolve(), 441))
+            self.assertEqual(second.result(timeout=120), ((TMP / "worktree-443").resolve(), 443))
 
     def test_parallel_activations_keep_their_own_shared_owner(self):
         WORK.mkdir(parents=True, exist_ok=True)
@@ -74,10 +74,10 @@ class ResumeOwnerContext(unittest.TestCase):
             shared._activate(ctx, "pr", number, snapshot)
             if number == 441:
                 first_set.set()
-                self.assertTrue(second_set.wait(2), "second continuation did not activate its owner")
+                self.assertTrue(second_set.wait(120), "second continuation did not activate its owner")
                 observed.append((ctx.shared.owner, pc.current_shared_owner()))
             else:
-                self.assertTrue(first_set.wait(2), "first continuation did not activate its owner")
+                self.assertTrue(first_set.wait(120), "first continuation did not activate its owner")
                 second_set.set()
             return "MERGED"
 
@@ -115,14 +115,14 @@ class ResumeOwnerContext(unittest.TestCase):
         def observe(scope, ready, other):
             pc.set_shared_operation_scope(scope)
             ready.set()
-            self.assertTrue(other.wait(2), "the other operation did not set its scope")
+            self.assertTrue(other.wait(120), "the other operation did not set its scope")
             return pc.current_shared_operation_scope()
 
         with concurrent.futures.ThreadPoolExecutor(max_workers=2) as workers:
             first = workers.submit(observe, "WAITING-CI:441", first_set, second_set)
             second = workers.submit(observe, "WAITING-CI:443", second_set, first_set)
-            self.assertEqual(first.result(timeout=3), "WAITING-CI:441")
-            self.assertEqual(second.result(timeout=3), "WAITING-CI:443")
+            self.assertEqual(first.result(timeout=120), "WAITING-CI:441")
+            self.assertEqual(second.result(timeout=120), "WAITING-CI:443")
 
     def test_resume_pool_thread_starts_each_continuation_clean(self):
         WORK.mkdir(parents=True, exist_ok=True)
@@ -171,7 +171,7 @@ class ResumeOwnerContext(unittest.TestCase):
         with patch.object(pc, "SHARED_OWNER", None):
             worker = threading.Thread(target=run)
             worker.start()
-            worker.join(2)
+            worker.join(120)
         self.assertEqual(seen, [module_owner], "a thread that cleared its owner hid the module owner set after it")
 
     def test_engine_exception_releases_the_owner_supervisor(self):

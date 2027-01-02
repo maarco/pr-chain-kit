@@ -576,7 +576,7 @@ def _parse_suppression_marker(comment: PRComment) -> dict[str, Any] | None:
         return None
     try:
         payload = json.loads(payload_text, object_pairs_hook=_json_object_without_duplicate_keys)
-    except (json.JSONDecodeError, ValueError):
+    except ValueError:
         return None
     if not isinstance(payload, dict) or set(payload) != SUPPRESSION_FIELDS:
         return None

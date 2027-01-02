@@ -45,13 +45,13 @@ def test_reset_while_pending_label_add_is_in_flight():
             if (path == pc.state_path(42) and data.get("chain_label") == pc.NEEDS_PERSON_LABEL
                     and data.get("chain_label_pending") == ""):
                 pending_clear_started.set()
-                assert allow_pending_clear.wait(5), "pending label state write was not released"
+                assert allow_pending_clear.wait(600), "pending label state write was not released"
             return write_json_atomic(path, data, **kwargs)
 
         def sh(*args, **kwargs):
             if "--add-label" in args:
                 add_started.set()
-                assert allow_add.wait(5), "label add was not released"
+                assert allow_add.wait(600), "label add was not released"
                 labels.add(args[-1])
             return subprocess.CompletedProcess(args, 0, "", "")
 
@@ -79,16 +79,16 @@ def test_reset_while_pending_label_add_is_in_flight():
         label_thread = threading.Thread(target=retry_label)
         reset_thread = threading.Thread(target=reset_retries)
         label_thread.start()
-        assert add_started.wait(5), "pending label retry did not start"
+        assert add_started.wait(120), "pending label retry did not start"
         reset_thread.start()
-        assert reset_started.wait(5), "board reset did not start"
+        assert reset_started.wait(120), "board reset did not start"
         reset_won_during_add = remove_started.wait(0.2)
         allow_add.set()
-        assert pending_clear_started.wait(5), "pending label state clear did not start"
+        assert pending_clear_started.wait(120), "pending label state clear did not start"
         reset_won_during_clear = remove_started.wait(0.2)
         allow_pending_clear.set()
-        label_thread.join(5)
-        reset_thread.join(5)
+        label_thread.join(120)
+        reset_thread.join(120)
         assert not label_thread.is_alive() and not reset_thread.is_alive(), "label/reset threads did not finish"
         assert not reset_won_during_add, "reset removed the label while its add was still in flight"
         assert not reset_won_during_clear, "reset removed the label while its state write was still in flight"

@@ -11,6 +11,7 @@ from unittest.mock import Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import github
+import issue_branches
 import shared_steps
 from shared_authority import ClaimLifecycle, ResourceIdentity, ResourceKind
 
@@ -59,6 +60,20 @@ class SharedIntakeTest(unittest.TestCase):
             selected = shared_steps._choose(self.ctx)
 
         self.assertFalse(selected and selected.get("number") == 34 and selected.get("handoff_retry"))
+
+    def test_blocked_handoff_retry_keeps_the_repro_mark(self):
+        _parked, remote = self.handoff_parked_issue()
+        self.add_pr(6, "high", links=[34])
+        self.add_issue(34, "ready", "bug", "status/needs-repro")
+        self.bodies[34] = "## Root cause\nThe cache key is stale."
+        self.blockers[34] = [{"number": 42, "state": "OPEN"}]
+
+        with patch.object(shared_steps, "_read_remote_checkpoint", return_value=remote):
+            selected = shared_steps._choose(self.ctx)
+
+        self.assertFalse(selected and selected.get("number") == 34 and selected.get("handoff_retry"))
+        self.assertEqual(self.issues[-1]["labels"], ["ready", "bug", "status/needs-repro"])
+        self.assertFalse(any("--remove-label" in call for call in self.label_updates), self.label_updates)
 
     def test_dependency_read_failure_fails_closed_and_logs_retry_reason(self):
         self.add_issue(671, "ready")
@@ -323,6 +338,7 @@ class SharedIntakeTest(unittest.TestCase):
             ),
             log=self.logs.append,
             sh=self.issue_edit,
+            github=SimpleNamespace(run=lambda args, **kwargs: self.issue_edit("gh", *args, **kwargs)),
         )
         self.pc.STOPFILE = self.root / "STOP"
         self.pick = {"eligible_labels": ["ready"], "blocked_labels": ["blocked"],
@@ -387,6 +403,35 @@ class SharedIntakeTest(unittest.TestCase):
             self.assertEqual(shared_steps._choose(self.ctx)["number"], 2, body)
         self.bodies[1] = "Repro: run `cmd`"
         self.assertEqual(shared_steps._choose(self.ctx)["number"], 1)
+
+    def test_incomplete_bug_is_marked_once_and_mark_clears_when_repro_is_added(self):
+        self.pick["blocked_labels"].append("status/needs-repro")
+        self.add_issue(1, "ready", "bug")
+        self.bodies[1] = "It fails sometimes."
+
+        for _ in range(3):
+            self.assertIsNone(shared_steps._choose(self.ctx))
+
+        self.assertEqual(set(self.issues[0]["labels"]), {"ready", "bug", "status/needs-repro"})
+        self.assertEqual(sum("--add-label" in call for call in self.label_updates), 1)
+
+        self.bodies[1] = "### Steps to reproduce or root cause\nThe file is missing."
+        self.assertEqual(shared_steps._choose(self.ctx)["number"], 1)
+        self.assertNotIn("status/needs-repro", self.issues[0]["labels"])
+        self.assertEqual(sum("--remove-label" in call for call in self.label_updates), 1)
+
+    def test_bug_with_root_cause_is_picked_without_a_skip_mark(self):
+        self.pick["blocked_labels"].append("status/needs-repro")
+        self.add_issue(1, "ready", "bug")
+        self.bodies[1] = "## Root cause\nThe cache key is stale."
+
+        self.assertEqual(shared_steps._choose(self.ctx)["number"], 1)
+        self.assertEqual(self.label_updates, [])
+
+    def test_bug_issue_template_requests_repro_steps_or_cause_under_a_recognized_heading(self):
+        template = Path(__file__).resolve().parents[2] / ".github" / "ISSUE_TEMPLATE" / "bug.yml"
+        self.assertIn("label: Steps to reproduce or root cause", template.read_text())
+        self.assertIsNotNone(shared_steps._REPRO.search("### Steps to reproduce or root cause\nA root cause."))
 
     def test_only_bugs_need_reproduction_steps_and_a_request_by_number_still_builds(self):
         self.add_issue(1, "ready")
@@ -670,6 +715,35 @@ assert _has_repro(ctx, {{"number": 1, "labels": [{{"name": "bug"}}]}}) is False
                 with patch.object(shared_steps, "_register_environment"):
                     self.assertEqual(shared_steps.shared_select(self.ctx, {}), "none")
 
+    def test_automatic_selector_wakes_changed_human_gate(self):
+        number = 476
+        old_head, new_head = "a" * 40, "b" * 40
+        self.add_pr(number, "low")
+        self.prs[0].update(state="OPEN", headRefOid=new_head)
+        saved_state = {"status": "AWAIT-HUMAN", "gate_head": old_head, "gate_at": "gate-time"}
+        self.pc.state_path(number).write_text(json.dumps(saved_state), encoding="utf-8")
+        resource = ResourceIdentity(self.pc.REPO, ResourceKind.PR, number)
+        snapshot = SimpleNamespace(
+            record=SimpleNamespace(
+                resource=resource,
+                lifecycle=ClaimLifecycle.WAITING,
+                generation="human-gate-generation",
+                wake_condition="status:AWAIT-HUMAN",
+                pending_effect=None,
+            ),
+            oid="human-gate-oid",
+        )
+        self.claims[resource] = snapshot
+        self.pc.pr_info = Mock(return_value={"state": "OPEN", "headRefOid": new_head})
+        self.pc.branch_head = lambda info: info["headRefOid"]
+
+        with patch.object(shared_steps, "_register_environment"), patch.object(
+            shared_steps, "_read_remote_checkpoint", return_value=None
+        ):
+            self.assertEqual(shared_steps.shared_select(self.ctx, {}), "pr")
+
+        self.assertEqual(self.ctx.shared.selected["number"], number)
+
     def test_automatic_selector_rechecks_config_park_after_capability_is_configured(self):
         number = 578
         head = "f" * 40
@@ -853,6 +927,99 @@ assert _has_repro(ctx, {{"number": 1, "labels": [{{"name": "bug"}}]}}) is False
                 self.ctx.external_context = {}
                 self.authority.observe_staleness.return_value = None
 
+    def test_auto_picker_skips_held_or_merged_issue_branches(self):
+        self.add_issue(1, "ready", "high")
+        self.add_issue(2, "ready", "high")
+        self.add_issue(3, "ready", "high")
+        self.pc.issue_branch_statuses = lambda _issues: {
+            1: {"held": True, "merged": False},
+            2: {"held": False, "merged": True},
+            3: {"held": False, "merged": False, "branches": [{"state": "NO_PR"}]},
+        }
+
+        self.assertEqual(shared_steps._choose(self.ctx)["number"], 3)
+
+    def test_selected_branch_survives_claim_refresh(self):
+        self.pc.REPO = "sample/example"
+        self.pc.gh_json = Mock(return_value={
+            "number": 34,
+            "title": "branch survives",
+            "state": "OPEN",
+            "labels": [],
+        })
+        self.ctx.shared.selected = {"kind": "issue", "number": 34, "requested": True}
+
+        def refresh_claim(ctx, _kind, _number):
+            ctx.shared.selected = {**ctx.shared.selected, "route": "ready"}
+            return "ready"
+
+        with patch.object(shared_steps, "_route_candidate", side_effect=refresh_claim):
+            result = shared_steps.shared_pick_issue(self.ctx, {})
+
+        self.assertEqual(result, "picked")
+        self.assertEqual(self.ctx.shared.selected["branch"], "fix/issue-34-branch-survives")
+
+    def test_shared_reconcile_ignores_a_confirmed_stale_unbound_branch(self):
+        issue = {"number": 34, "state": "OPEN"}
+        old_branch = "fix/issue-34-old-title"
+        owner = SimpleNamespace(
+            kind="issue",
+            number=34,
+            snapshot=SimpleNamespace(record=SimpleNamespace(owned_branch_ref="refs/heads/fix/issue-34-retry-a1b2c3d4")),
+        )
+        self.ctx.shared.owner = owner
+        self.ctx.shared.verified = True
+        self.pc.REPO = "sample/example"
+        self.pc.CHECKOUT = self.root / "checkout"
+        self.pc.gh_json = Mock(return_value=issue)
+        self.pc.shared_existing_issue_pr = Mock(return_value=None)
+        self.pc.issue_branch_statuses = Mock(return_value={
+            34: {
+                "held": False,
+                "merged": False,
+                "branches": [{"branch": old_branch, "held": False, "merged": False}],
+            },
+        })
+        self.pc.sh = Mock(return_value=SimpleNamespace(stdout=f"{'a' * 40}\trefs/heads/{old_branch}\n"))
+
+        self.assertEqual(shared_steps.shared_reconcile(self.ctx, {}), "issue_without_pr")
+        self.pc.shared_existing_issue_pr.assert_called_once_with(34)
+        self.pc.issue_branch_statuses.assert_called_once_with([issue])
+
+    def test_shared_reconcile_skips_when_any_matching_branch_has_merged_pr(self):
+        issue = {"number": 34, "state": "OPEN", "title": "merged sibling", "labels": []}
+        branches = [
+            {"number": 34, "branch": "fix/issue-34-a-closed", "sha": "a" * 40},
+            {"number": 34, "branch": "fix/issue-34_z-merged", "sha": "b" * 40},
+        ]
+        pull_requests = [
+            {"number": 899, "headRefName": branches[0]["branch"], "state": "CLOSED", "isCrossRepository": False},
+            {"number": 900, "headRefName": branches[1]["branch"], "state": "MERGED",
+             "mergedAt": "2026-12-01T00:00:00Z", "isCrossRepository": False},
+        ]
+        statuses = issue_branches.classify_issue_branches(branches, pull_requests, {}, 3, {34: "OPEN"})
+        self.assertTrue(statuses[34]["merged"])
+        owner = SimpleNamespace(
+            kind="issue",
+            number=34,
+            snapshot=SimpleNamespace(record=SimpleNamespace(owned_branch_ref=None)),
+        )
+        self.ctx.shared.owner = owner
+        self.ctx.shared.verified = True
+        self.pc.REPO = "sample/example"
+        self.pc.CHECKOUT = self.root / "checkout"
+        self.pc.gh_json = Mock(return_value=issue)
+        self.pc.shared_existing_issue_pr = Mock(return_value=None)
+        self.pc.issue_branch_statuses = Mock(return_value=statuses)
+        refs = "".join(f"{row['sha']}\trefs/heads/{row['branch']}\n" for row in branches)
+        self.pc.sh = Mock(return_value=SimpleNamespace(stdout=refs))
+
+        result = shared_steps.shared_reconcile(self.ctx, {})
+
+        self.assertEqual(result, "unknown")
+        self.assertIn("MERGED PR #900", self.ctx.why)
+        self.pc.issue_branch_statuses.assert_called_once_with([issue])
+
     def test_issue_priority_and_tie_breaker_order_are_configurable(self):
         self.add_issue(1, "ready", "low")
         self.add_issue(2, "ready", "high")
@@ -1010,6 +1177,37 @@ assert _has_repro(ctx, {{"number": 1, "labels": [{{"name": "bug"}}]}}) is False
             "shared working on other-host", None, "shared working on other-host"
         ])
         self.authority.observe_staleness.assert_not_called()
+
+    def test_pick_preview_shows_changed_await_human_head_as_available(self):
+        self.add_pr(41, "low")
+        saved = {"status": "AWAIT-HUMAN", "gate_head": "a" * 40, "gate_at": "gate-time"}
+        self.prs[0].update(state="OPEN", headRefOid="b" * 40, additions=2, deletions=1, files=[])
+        self.pc.state_path(41).write_text(json.dumps(saved), encoding="utf-8")
+        resource = ResourceIdentity(self.pc.REPO, ResourceKind.PR, 41)
+        snapshot = SimpleNamespace(
+            record=SimpleNamespace(
+                resource=resource,
+                generation="parked-generation",
+                lifecycle=ClaimLifecycle.WAITING,
+                wake_condition="status:AWAIT-HUMAN",
+                pending_effect=None,
+            ),
+            oid="parked-oid",
+        )
+        self.claims[resource] = snapshot
+        remote = SimpleNamespace(
+            claim_snapshot=snapshot,
+            manifest={"workflow_state": {"saved_state": saved}},
+        )
+        self.pc.pr_info = Mock(return_value={"headRefOid": "b" * 40})
+        self.pc.branch_head = lambda info: info["headRefOid"]
+
+        with patch.object(shared_steps.config, "SHARED_CONFIG", {"workflow": self.ctx.shared.workflow}), \
+                patch.object(shared_steps, "_new_authority", return_value=self.authority), \
+                patch.object(shared_steps, "_read_remote_checkpoint", return_value=remote):
+            rows = shared_steps.preview_prs(self.pc)
+
+        self.assertIsNone(rows[0]["owner"])
 
     def test_paused_explicit_issue_never_writes_a_claim(self):
         self.ctx.external_entry = "issue"
@@ -1193,6 +1391,39 @@ assert _has_repro(ctx, {{"number": 1, "labels": [{{"name": "bug"}}]}}) is False
         self.pc.sh = Mock(side_effect=AssertionError("handoff retry must not rebuild"))
         self.assertEqual(shared_steps.shared_reconcile(self.ctx, {}), "unknown")
         self.pc.sh.assert_not_called()
+
+    def test_existing_issue_branch_without_pr_reconciles_without_restored_state(self):
+        branch = "fix/issue-34-fixture"
+        self.ctx.shared.owner = SimpleNamespace(
+            kind="issue",
+            number=34,
+            snapshot=SimpleNamespace(
+                record=SimpleNamespace(owned_branch_ref=f"refs/heads/{branch}")
+            ),
+        )
+        self.ctx.shared.verified = True
+        self.pc.gh_json = lambda *_args: {"number": 34, "state": "OPEN"}
+        self.pc.shared_existing_issue_pr = lambda _number: None
+        self.pc.CHECKOUT = self.root / "checkout"
+        self.pc.sh = Mock(
+            return_value=SimpleNamespace(
+                stdout=f"{'a' * 40}\trefs/heads/{branch}\n"
+            )
+        )
+        self.pc.reconcile_issue_branch = Mock(return_value={"no_pr": True})
+
+        self.assertFalse(hasattr(self.ctx.shared, "restored_state"))
+        self.ctx.why = ""
+        self.assertEqual(
+            shared_steps.shared_reconcile(self.ctx, {}),
+            "issue_without_pr",
+            self.ctx.why,
+        )
+        self.assertEqual(
+            self.ctx.shared.restored_state,
+            {"issue": {"number": 34, "branch": branch}},
+        )
+        self.pc.reconcile_issue_branch.assert_called_once_with(34, branch)
 
     def test_handoff_recovery_rejects_changed_claim_checkpoint_or_pr_ownership(self):
         parked, remote = self.handoff_parked_issue()
@@ -1391,7 +1622,7 @@ assert _has_repro(ctx, {{"number": 1, "labels": [{{"name": "bug"}}]}}) is False
             selected = shared_steps.shared_select(self.ctx, {})
 
         self.assertEqual(selected, "error")
-        self.assertEqual(reads, {1: 2, 2: 1})
+        self.assertEqual(reads, {1: 1, 2: 1})
         self.assertIn("cannot read shared pr ownership", self.ctx.why)
 
     def test_pause_at_claim_boundary_retries_selection_and_finds_pr(self):
@@ -1656,6 +1887,37 @@ assert _has_repro(ctx, {{"number": 1, "labels": [{{"name": "bug"}}]}}) is False
             )
 
         self.assertEqual(json.loads(state_path.read_text(encoding="utf-8"))["why"], "")
+
+    def test_settled_pr_preempts_new_issue_even_when_issue_has_higher_priority(self):
+        self.add_pr(81, "low")
+        pr = self.prs[0]
+        pr.update(headRefOid="h81", state="OPEN", closingIssuesReferences=[])
+        self.pc.state_path(81).write_text(
+            json.dumps({"status": "WAITING-CI", "ci_wait": "review", "ci_settled": "h81"}),
+            encoding="utf-8",
+        )
+        self.add_issue(90, "ready", "high")
+
+        selected = shared_steps._choose(self.ctx)
+
+        self.assertEqual(selected["kind"], "pr")
+        self.assertEqual(selected["number"], 81)
+
+    def test_later_settled_pr_preempts_urgent_issue(self):
+        self.add_pr(80, "low")
+        self.prs[0].update(headRefOid="h80", state="OPEN", closingIssuesReferences=[])
+        self.add_pr(81, "low")
+        self.prs[1].update(headRefOid="h81", state="OPEN", closingIssuesReferences=[])
+        self.pc.state_path(81).write_text(
+            json.dumps({"status": "WAITING-CI", "ci_wait": "review", "ci_settled": "h81"}),
+            encoding="utf-8",
+        )
+        self.add_issue(90, "ready", "high")
+
+        selected = shared_steps._choose(self.ctx)
+
+        self.assertEqual(selected["kind"], "pr")
+        self.assertEqual(selected["number"], 81)
 
 
 if __name__ == "__main__":

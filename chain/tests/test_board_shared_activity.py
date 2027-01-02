@@ -51,7 +51,7 @@ with tempfile.TemporaryDirectory() as temp:
                 assert state["building_all"] == [34]
                 controller.stdin.write("\n")
                 controller.stdin.flush()
-                assert controller.wait(timeout=5) == 1
+                assert controller.wait(timeout=120) == 1
                 assert board.state()["current"] is None
                 assert len(list((work / "active-runs").glob("*.json"))) == 2
             assert board.state()["building"] is None

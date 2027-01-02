@@ -61,6 +61,19 @@ COMMITS[1]["epoch"] = int(report._epoch(ts(13)))
 COMMITS[2]["epoch"] = int(report._epoch(ts(12, 0, 30)))
 COMMITS[3]["epoch"] = int(report._epoch(ts(12, 1, 30)))
 
+check("offset ledger timestamps retain their UTC instant", report._epoch("2026-11-01T01:10:00-0500"), 1793513400.0)
+
+epoch_start = report.build([
+    {"pr": 1, "stage": "agent", "ts": "1970-01-01T00:00:00+00:00"},
+    {"pr": 1, "stage": "end", "status": "MERGED", "ts": "1970-01-01T01:00:00+00:00"},
+], commits=None)
+check("merge duration includes a Unix epoch start", epoch_start["merged"][0]["wall_min"], 60.0)
+epoch_end = report.build([
+    {"pr": 2, "stage": "agent", "ts": "1969-12-31T23:00:00+00:00"},
+    {"pr": 2, "stage": "end", "status": "MERGED", "ts": "1970-01-01T00:00:00+00:00"},
+], commits=None)
+check("merge duration includes a Unix epoch end", epoch_end["merged"][0]["wall_min"], 60.0)
+
 rep = report.build(ROWS, states={10: {"status": "MERGED"}, 11: {"status": "WAITING-CI"}}, commits=COMMITS)
 check("pr string coerced: 11 is one PR", rep["end_mix"].get("AWAIT-HUMAN"), 1)
 check("end mix uses last end row per PR", rep["end_mix"], {"MERGED": 3, "AWAIT-HUMAN": 1})

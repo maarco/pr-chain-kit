@@ -74,6 +74,8 @@ elif a[0] == "api" and "/rules/branches/" in a[1]:
         [{"context": c} for c in ("ci/tests", "ci/standards-check")]}}]))
 elif a[0] == "api" and "/protection/required_status_checks" in a[1]:
     print(json.dumps({"contexts": [], "checks": []}))
+elif a[0] == "api" and "check-runs?check_name=dod/ready-for-review" in a[1]:
+    print(json.dumps({"check_runs": []}))
 elif a[:2] == ["pr", "view"]:
     pr = dict(w["pr"])
     if approved:
@@ -110,7 +112,7 @@ def land_then_fall_behind(name, clean_views):
                PR_CHAIN_CONFIG=fixture_config.path(), LAND_PAUSE="0", CLEAN_VIEWS=str(clean_views))
     land = str(root / "agent-kit/land/land_pr.py")
     p = subprocess.run([sys.executable, "-B", "-c", CLOCK_SHIM, land, "1", head, "bot", head, "rev"],
-                       capture_output=True, text=True, env=env, timeout=60, check=False)
+                       capture_output=True, text=True, env=env, timeout=300, check=False)  # catches a hang; a loaded runner needs over 60 s
     calls = [json.loads(x) for x in (fake / "calls.jsonl").read_text().splitlines()]
     return p.returncode, "LAND-FAILED: " + (p.stdout + p.stderr)[-200:], [c[1] for c in calls if c[:1] == ["pr"]]
 

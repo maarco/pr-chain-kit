@@ -41,7 +41,7 @@ BRANCH = "fixture/101"
 CHECKS = ("ci/tests", "ci/standards-check", "ci/security-scan")
 CHAIN_ARGS = [
     "run", str(PR), "--land", "--no-gate", "--no-post", "--no-human",
-    "--review-model", "cmd:review", "--fix-model", "cmd:fix",
+    "--review-model", "cmd:review", "--fix-model", "cmd:fix", "--escalate-model", "cmd:escalate",
 ]
 RESUME_ARGS = ["resume", *CHAIN_ARGS[2:]]  # the loop continues a WAITING-CI pull request with `resume`, not `run`
 # The shared-mode guard reads origin's host and owner/repo from its URL, so origin keeps a GitHub-looking scp-style URL.
@@ -168,8 +168,9 @@ def answer_api(data, args):
     m = re.fullmatch(r"repos/[^/]+/[^/]+/pulls/(\d+)/reviews(\?.*)?", path)
     if m:
         return ok + json.dumps(data.get("reviews", {}).get(m.group(1), []))
-    if re.fullmatch(r"repos/[^/]+/[^/]+/issues/\d+/(events|timeline)(\?.*)?", path):
-        return ok + "[]"
+    m = re.fullmatch(r"repos/[^/]+/[^/]+/issues/(\d+)/(events|timeline)(\?.*)?", path)
+    if m:
+        return ok + json.dumps(data.get("issue_events", {}).get(m.group(1), []))
     if re.fullmatch(r"repos/[^/]+/[^/]+/pulls/\d+/(files|comments)(\?.*)?", path):
         return "HTTP/2.0 200 OK\ncontent-type: application/json\n\n[]"
     return None
@@ -361,7 +362,7 @@ if (ME / f"block-{ROLE}").exists():
         if time.time() > deadline:
             sys.exit(3)
         time.sleep(0.2)
-if ROLE == "review":
+if ROLE in ("review", "gate"):
     verdict = next_word("PASS")
     lines = [verdict, f"head {git('rev-parse', 'HEAD')}"]
     if verdict == "FAIL":
@@ -372,6 +373,8 @@ elif ROLE == "fix" and next_word("nothing") == "commit":
     git("add", "fixed.txt")
     git("commit", "-q", "-m", "fix: stand-in fixer")
     (OUT / "fix-report.md").write_text("The stand-in fixer made the change.\nFIXED\n")
+elif ROLE == "escalate":
+    (OUT / "decision.md").write_text("ESCALATE\nThe person should review this PR.\n")
 sys.exit(0)
 '''
 
@@ -415,9 +418,10 @@ def wait_for(path: Path, proc: subprocess.Popen, what: str) -> None:
 class Sandbox:
     """One scenario's private folder. Every path a run touches sits inside it, at the same absolute path in Docker."""
 
-    def __init__(self, label: str) -> None:
+    def __init__(self, label: str, *, max_agent_runs_per_pr: int | None = None) -> None:
         self.root = Path(tempfile.mkdtemp(prefix=f"pr-chain-recovery-{label}-")).resolve()
         self.last: subprocess.CompletedProcess | None = None  # the most recent real run, shown when a check fails
+        self.finalization_heartbeat = False
         self.home, self.bin, self.agent = (self.root / name for name in ("home", "bin", "agent"))
         self.work, self.wt, self.lanes, self.guard = (self.root / name for name in ("work", "wt", "lanes", "guard"))
         for folder in (self.home, self.bin, self.agent, self.work, self.wt, self.lanes, self.guard):
@@ -431,6 +435,8 @@ class Sandbox:
         self._stubs()
         self._repos()
         settings = json.loads((HERE / "test-settings.json").read_text(encoding="utf-8"))
+        if max_agent_runs_per_pr is not None:
+            settings["limits"] = {"max_agent_runs_per_pr": max_agent_runs_per_pr}
         settings["repo"]["checkout"] = str(self.checkout)
         settings["paths"] = {"work": str(self.work), "worktree_root": str(self.wt), "lane_root": str(self.lanes)}
         settings["notify"] = {"command": "notify-stub"}
@@ -439,7 +445,11 @@ class Sandbox:
         models_file = self.config_dir / "models.json"  # the program reads its named commands from this file
         models = json.loads(models_file.read_text(encoding="utf-8"))
         agent = f"python3 -B {self.agent / 'fake_agent.py'}"
-        models["commands"].update({"review": f"{agent} review <brief.md>", "fix": f"{agent} fix <brief.md>"})
+        models["commands"].update({
+            "review": f"{agent} review <brief.md>",
+            "fix": f"{agent} fix <brief.md>",
+            "escalate": f"{agent} escalate <brief.md>",
+        })
         models_file.write_text(json.dumps(models, indent=2), encoding="utf-8")
         self.gh_write({"login": "bot", "repo": REPO, "origin": str(self.origin), "corrupt_views": 0,
                        "claim_refusals": 0, "prs": {str(PR): {
@@ -479,7 +489,7 @@ class Sandbox:
         """`hours_later` moves the clock the run reads: a rest ends, a claim goes stale, a cached GitHub answer expires."""
         clock = self.root / f"clock-{hours_later}"
         clock.mkdir(exist_ok=True)
-        (clock / "sitecustomize.py").write_text(
+        sitecustomize = (
             f"import sys, time\n_now, _ticks, _ahead = time.time, time.monotonic, [{hours_later * 3600}]\n"
             "time.time = lambda: _now() + _ahead[0]\ntime.monotonic = lambda: _ticks() + _ahead[0]\n"
             # The landing helper gives a merge bot four minutes before it merges itself: those 15-second waits move its clock
@@ -488,13 +498,47 @@ class Sandbox:
             "def _wait(seconds):\n"
             "    if seconds < 3: return _sleep(seconds)\n"
             "    _ahead[0] += seconds\n"
-            "if any(arg.endswith('land_pr.py') for arg in sys.orig_argv): time.sleep = _wait\n", encoding="utf-8")
+            "if any(arg.endswith('land_pr.py') for arg in sys.orig_argv): time.sleep = _wait\n"
+        )
+        if self.finalization_heartbeat:
+            sitecustomize += f"""
+import os
+if (os.environ.get("RECOVERY_FINALIZATION_HEARTBEAT") == "1" and sys.argv
+        and sys.argv[0].endswith("/bin/pr-chain")):
+    sys.path.insert(0, {str(ROOT / "chain")!r})
+    from shared_authority import CLAIM_REF_PREFIX, ClaimLifecycle, GitPushRefStore, RefStoreError, SharedAuthority
+    _original_compare_and_swap = GitPushRefStore.compare_and_swap
+    _injected_finalization_heartbeat = False
+    def _compare_and_swap_with_heartbeat(store, updates, *, allowed_refs=()):
+        global _injected_finalization_heartbeat
+        if not _injected_finalization_heartbeat:
+            for _ref, (_expected, target) in updates.items():
+                if target is None or not _ref.startswith(CLAIM_REF_PREFIX + "/"):
+                    continue
+                try:
+                    record = store.read_record(target)
+                except RefStoreError:
+                    continue
+                if (record.resource.kind.value == "pr" and record.resource.number == {PR}
+                        and record.lifecycle is ClaimLifecycle.RELEASED):
+                    _injected_finalization_heartbeat = True
+                    SharedAuthority(store, verify_delay_seconds=0).heartbeat(
+                        record.resource, record.generation, record.run_id, stage="finalizing"
+                    )
+                    open(os.environ["RECOVERY_RACE_MARKER"], "w", encoding="utf-8").write("heartbeat\\n")
+                    break
+        return _original_compare_and_swap(store, updates, allowed_refs=allowed_refs)
+    GitPushRefStore.compare_and_swap = _compare_and_swap_with_heartbeat
+"""
+        (clock / "sitecustomize.py").write_text(sitecustomize, encoding="utf-8")
         return {"PYTHONPATH": str(clock), "PATH": path, "HOME": str(self.home), "LANG": "C.UTF-8", "PYTHONDONTWRITEBYTECODE": "1",
                 "GIT_CONFIG_GLOBAL": str(self.gitconfig), "GIT_CONFIG_NOSYSTEM": "1", "GH_TOKEN": "not-a-token",
                 "PR_CHAIN_CONFIG": self.config,
                 "KIT_WORK": str(self.work), "PR_CHAIN_WT_ROOT": str(self.wt), "PR_CHAIN_STATE_DIR": str(self.guard),
                 "RECOVERY_GH_STATE": str(self.gh_state), "RECOVERY_GH_LOG": str(self.gh_log),
                 "RECOVERY_NOTIFY_LOG": str(self.notify_log), "RECOVERY_ORIGIN": str(self.origin),
+                "RECOVERY_FINALIZATION_HEARTBEAT": "1" if self.finalization_heartbeat else "0",
+                "RECOVERY_RACE_MARKER": str(self.root / "heartbeat-raced"),
                 "GIT_SSH_COMMAND": str(self.bin / "git-ssh-local")}
 
     def run_host(self, args: list[str] = CHAIN_ARGS, *, hours_later: float = 0) -> subprocess.CompletedProcess:
@@ -598,7 +642,11 @@ class RealProgramRecovery(unittest.TestCase):
     """Each stop is reached by the real program, and a later real run continues from it."""
 
     def setUp(self) -> None:
-        self.sb = Sandbox(re.sub(r"[^a-z]+", "-", self._testMethodName.removeprefix("test_"))[:24])
+        cap = 0 if self._testMethodName == "test_finalization_heartbeat_then_removed_label_restarts_next_lap" else None
+        self.sb = Sandbox(
+            re.sub(r"[^a-z]+", "-", self._testMethodName.removeprefix("test_"))[:24],
+            max_agent_runs_per_pr=cap,
+        )
         self.addCleanup(self.sb.close)
 
     def test_recovery_retry_continues_once_the_claim_is_answered(self) -> None:
@@ -607,6 +655,51 @@ class RealProgramRecovery(unittest.TestCase):
         first = sb.run_host()
         self.assertEqual(result(first), "RECOVERY-RETRY", tail(first))
         second = sb.run_host()
+        self.assertEqual(result(second), "MERGED", tail(second))
+        self.assertEqual(sb.merges(), [PR])
+
+    def test_recovery_retry_in_an_old_saved_workflow_is_taken_by_the_next_pass(self) -> None:
+        """#748: a run started by number always goes on; only `resume` shows whether the loop takes the PR up again."""
+        sb = self.sb
+        workflow = sb.config_dir / "workflow.json"
+        data = json.loads(workflow.read_text(encoding="utf-8"))
+        data["end_states"]["RECOVERY-RETRY"] = {
+            "group": "waiting", "exit_by": "automatic retry after connectivity or safe reconciliation"}
+        workflow.write_text(json.dumps(data), encoding="utf-8")
+        sb.gh_update(checks="SUCCESS")
+        sb.wt.chmod(0o500)  # the machine cannot make a worktree, so the review step raises
+        first = sb.run_host()
+        sb.wt.chmod(0o755)
+        self.assertEqual(result(first), "RECOVERY-RETRY", tail(first))
+        second = sb.run_host(RESUME_ARGS, hours_later=1)
+        self.assertEqual(result(second), "MERGED", tail(second))
+        self.assertEqual(sb.merges(), [PR])
+
+    def test_finalization_heartbeat_then_removed_label_restarts_next_lap(self) -> None:
+        sb = self.sb
+        sb.gh_update(checks="SUCCESS")
+        sb.finalization_heartbeat = True
+
+        first = sb.run_host()
+
+        self.assertTrue((sb.root / "heartbeat-raced").exists(), tail(first))
+        self.assertEqual(result(first), "NEEDS-PERSON", tail(first))
+        self.assertIn("chain/needs-person", sb.labels())
+        sb.finalization_heartbeat = False
+
+        data = sb.gh_read()
+        data["prs"][str(PR)]["labels"].remove("chain/needs-person")
+        data["issue_events"] = {str(PR): [{
+            "event": "unlabeled",
+            "label": {"name": "chain/needs-person"},
+            "created_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() + 60)),
+        }]}
+        sb.gh_write(data)
+        with (sb.work / "ledger.jsonl").open("a", encoding="utf-8") as ledger:
+            ledger.write(json.dumps({"pr": PR, "stage": "agent-runs-granted", "cap": 24}) + "\n")
+
+        second = sb.run_host()
+
         self.assertEqual(result(second), "MERGED", tail(second))
         self.assertEqual(sb.merges(), [PR])
 

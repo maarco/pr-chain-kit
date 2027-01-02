@@ -10,7 +10,7 @@ import sys
 from typing import Any, Iterable
 
 _ISSUE_REF = re.compile(
-    r"\b(?:fix(?:es|ed)?|close[sd]?|resolve[sd]?|refs?)\s+#(\d+)\b", re.IGNORECASE
+    r"\b(?:fix(?:es|ed)?|close[sd]?|resolve[sd]?|refs?)\s+#(\d{1,18})\b", re.IGNORECASE
 )
 _HUNK = re.compile(r"@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@")
 _GH_TIMEOUT_SECONDS = 30
@@ -180,7 +180,7 @@ def _gh_api(path: str, *, method: str = "GET", body: str | None = None) -> Any:
         raise RuntimeError(proc.stderr.strip() or f"GitHub API exited {proc.returncode}")
     try:
         return json.loads(proc.stdout) if proc.stdout.strip() else None
-    except json.JSONDecodeError as exc:
+    except ValueError as exc:
         raise RuntimeError("GitHub API returned invalid JSON") from exc
 
 
@@ -196,7 +196,7 @@ def _gh_pages(path: str) -> list[dict[str, Any]]:
         raise RuntimeError(proc.stderr.strip() or f"GitHub API exited {proc.returncode}")
     try:
         pages = json.loads(proc.stdout)
-    except json.JSONDecodeError as exc:
+    except ValueError as exc:
         raise RuntimeError("GitHub API returned invalid paginated JSON") from exc
     return [item for page in pages for item in page]
 

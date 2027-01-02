@@ -80,7 +80,7 @@ def run_land(fail_status_for=None, status_code=404):
                KIT_MERGER="merger", KIT_CHECKS=",".join(CHECKS), KIT_WORK=str(work), LAND_PAUSE="0")
     land = str(root / "agent-kit/land/land_pr.py")
     p = subprocess.run([sys.executable, "-B", "-c", CLOCK_SHIM, land, "1", HEAD, "approver", HEAD, "reviewer"],
-                       check=False, capture_output=True, text=True, env=env, timeout=60)
+                       check=False, capture_output=True, text=True, env=env, timeout=300)  # catches a hang; a loaded runner needs over 60 s
     calls = [json.loads(line) for line in (fake / "calls.jsonl").read_text().splitlines()]
     return p.returncode, p.stdout + p.stderr, calls
 

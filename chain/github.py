@@ -1,4 +1,4 @@
-"""How every pr-chain process talks to GitHub (#353, spec docs/specs/353-github-client.md).
+"""How every pr-chain process talks to GitHub (#353).
 
 `run()` is the only place a `gh` process starts. It checks a rate-limit guard first and trips it when GitHub answers
 with a limit, so one block stops every process on the host that uses the same account. `Client` reads through
@@ -415,23 +415,25 @@ def trip_from_answer(resource, status, headers, text, env=None):
     return out
 
 
-def run(args, env=None, cwd=None, check=False, timeout=300, input=None):
+def run(args, env=None, cwd=None, check=False, timeout=300, input=None, rate_guard=True):
     """Run `gh <args>`. While the account's budget for this command is blocked, gh is not started: check=True raises
     Limited, check=False returns a CompletedProcess with return code 75. A limit answer trips the guard and is
-    reported the same way. Other failures: check=True raises GitHubError with a scrubbed message."""
+    reported the same way. Other failures: check=True raises GitHubError with a scrubbed message. Set rate_guard=False
+    for read-only detection that must not create or update local rate-limit state."""
     argv = [gh_bin(), *map(str, args)]
     resource = resource_of(args)
-    guard = guard_for(env)
-    try:
-        guard.check(resource)
-    except Limited as lim:
-        if check:
-            raise
-        return subprocess.CompletedProcess(argv, EX_LIMITED, "", str(lim))
+    guard = guard_for(env) if rate_guard else None
+    if rate_guard:
+        try:
+            guard.check(resource)
+        except Limited as lim:
+            if check:
+                raise
+            return subprocess.CompletedProcess(argv, EX_LIMITED, "", str(lim))
     p = _SPAWN[0](argv, env=env, cwd=cwd, timeout=timeout, input=input)
     status, headers, _ = _parse_include(p.stdout) if "-i" in args or "--include" in args else (None, {}, "")
     text = (p.stderr or "") + "\n" + (p.stdout or "")[-2000:]
-    if p.returncode and status != 304 and _limit_answer(status, headers, text):
+    if rate_guard and p.returncode and status != 304 and _limit_answer(status, headers, text):
         lim = trip_from_answer(resource, status, headers, text, env)
         if check:
             raise lim
@@ -439,7 +441,8 @@ def run(args, env=None, cwd=None, check=False, timeout=300, input=None):
     cmd = [str(a) for a in args[:2]]  # "pr view", "issue list", "api graphql", "api": a bounded key, never a path
     cmd = cmd[:1] + (["graphql"] if resource == "graphql" else []) if cmd[:1] == ["api"] else cmd
     caller = " ".join([os.path.basename(sys.argv[0] or "python"), *cmd])
-    guard.observe(resource, status if status else (200 if p.returncode == 0 else None), headers, caller)
+    if rate_guard:
+        guard.observe(resource, status if status else (200 if p.returncode == 0 else None), headers, caller)
     if check and p.returncode:
         msg = f"{' '.join(map(str, argv[:5]))}: {scrub(p.stderr or p.stdout)[-300:]}"
         raise (NotFound if status == 404 or "(HTTP 404)" in (p.stderr or "") else GitHubError)(msg, status)
@@ -681,6 +684,7 @@ class Client:
             return {"total_count": body.get("total_count"),
                     "check_runs": [{"name": c.get("name"), "status": c.get("status"), "conclusion": c.get("conclusion"),
                                     "started_at": c.get("started_at"), "created_at": c.get("created_at"),
+                                    "completed_at": c.get("completed_at"),
                                     "html_url": c.get("html_url"),
                                     "id": c.get("id")} for c in body.get("check_runs") or []]}
 
@@ -699,7 +703,8 @@ class Client:
                 self._store(f"settled:{sha}", {"fetched": time.time(), "body": True})
         out = [{"__typename": "CheckRun", "name": c["name"], "status": _upper(c["status"]),
                 "conclusion": _upper(c["conclusion"]), "startedAt": c["started_at"],
-                "createdAt": c.get("created_at"), "detailsUrl": c["html_url"],
+                "createdAt": c.get("created_at"), "completedAt": c.get("completed_at"),
+                "detailsUrl": c["html_url"],
                 "databaseId": c["id"]} for c in runs]
         out += [{"__typename": "StatusContext", "context": s["context"], "state": _upper(s["state"]),
                  "createdAt": s["created_at"], "targetUrl": s["target_url"]} for s in stats]

@@ -32,17 +32,44 @@ class ProbeServer(ThreadingHTTPServer):
 server=ProbeServer(('127.0.0.1', 0), board.H); Thread(target=server.serve_forever, daemon=True).start()
 try:
  for route in ('/', '/config', '/wiki', '/spend', '/prs', '/issues'):
-  with urllib.request.urlopen('http://127.0.0.1:%d%s' % (server.server_port, route), timeout=3) as response:
+  with urllib.request.urlopen('http://127.0.0.1:%d%s' % (server.server_port, route), timeout=120) as response:
    assert response.status == 200 and response.headers.get_content_type() == 'text/html', route
  for route in ('/cache.js', '/actions.js', '/runs.js', '/repo.js'):
-  with urllib.request.urlopen('http://127.0.0.1:%d%s' % (server.server_port, route), timeout=3) as response:
+  with urllib.request.urlopen('http://127.0.0.1:%d%s' % (server.server_port, route), timeout=120) as response:
    assert response.status == 200 and response.headers.get_content_type() == 'text/javascript', route
 finally: server.shutdown(); server.server_close()
 """
 
 
 def run(args, env):
-    return subprocess.run([sys.executable, "-B", *args], check=False, capture_output=True, text=True, env=env, cwd=ROOT, timeout=30)
+    return subprocess.run([sys.executable, "-B", *args], check=False, capture_output=True, text=True, env=env, cwd=ROOT, timeout=120)
+
+
+def first_starts(env, order=()):
+    """Start the loop and the board on an old installation: together, or one after the other in `order`. Returns how often
+    each of them said where the configuration now lives."""
+    commands = {"loop": [str(ROOT / "bin/pr-chain-loop")], "board": ["-c", BOARD_PROBE.split("class ProbeServer", 1)[0], str(ROOT)]}
+    running, said = {}, {}
+
+    def finish(name):
+        process = running[name]
+        try:
+            _, stderr = process.communicate(timeout=120)
+            assert process.returncode == 0, stderr
+            said[name] = stderr.count("configuration now lives")
+        finally:
+            if process.poll() is None:
+                process.terminate()
+                process.wait()
+
+    for name in order or commands:
+        running[name] = subprocess.Popen([sys.executable, "-B", *commands[name]], env=env, cwd=ROOT,
+                                         stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        if order:
+            finish(name)
+    for name in set(running) - set(said):
+        finish(name)
+    return said
 
 
 def test_parked_work(home, env):
@@ -136,24 +163,18 @@ def main():
         (old_work / "saved").write_text("keep")
         (old_work / "exclude.txt").write_text("12 held by the maintainer\n")
         old.write_text(valid + f'work = "{old_work}"\n')
-        commands = [
-            [str(ROOT / "bin/pr-chain-loop")],
-            ["-c", BOARD_PROBE.split("class ProbeServer", 1)[0], str(ROOT)],
-        ]
-        processes = [subprocess.Popen([sys.executable, "-B", *args], env=env, cwd=ROOT,
-                                      stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True) for args in commands]
-        said = 0
-        for process in processes:
-            try:
-                _, stderr = process.communicate(timeout=30)
-                assert process.returncode == 0, stderr
-                said += "configuration now lives" in stderr
-            finally:
-                if process.poll() is None:
-                    process.terminate()
-                    process.wait()
-        assert said == 1, said  # the one that converted says where the configuration went; a service is not told on every start
+        # A service start (the loop) always says where the configuration went. The board probe is no service: it says so only
+        # when it did the conversion, and either of the two can be the one (#818).
+        said = first_starts(env)
+        assert said["loop"] == 1 and said["board"] <= 1, said
         print("concurrent loop and board starts: ok")
+        for order, board_says in ((("loop", "board"), 0), (("board", "loop"), 1)):
+            install = home / f"{order[0]}-first"
+            install.mkdir()
+            (install / "pr-chain.toml").write_text('[repo]\nslug = "owner/name"\n')
+            said = first_starts({**env, "HOME": str(install), "PR_CHAIN_CONFIG": str(install / "pr-chain.toml")}, order)
+            assert said == {"loop": 1, "board": board_says}, (order, said)
+        print("loop first and board first: ok")
         manifest = home / "config/config.json"
         assert manifest.is_file()
         settings = json.loads((manifest.parent / "settings.json").read_text())

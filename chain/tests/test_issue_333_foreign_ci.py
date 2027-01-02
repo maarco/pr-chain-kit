@@ -25,14 +25,16 @@ class ForeignCi(unittest.TestCase):
             pc.CHECKS = ('ci/tests',)
             pc.OUR_AUTHORS = ['owner']
             pc.batch_pr_reason = lambda *_: None
-            pc.pr_info = lambda *_: {'state': 'OPEN', 'author': {'login': 'owner'}, 'files': [], 'headRefName': 'topic'}
+            pc.pr_info = lambda *_, **__: {'state': 'OPEN', 'author': {'login': 'owner'}, 'files': [], 'headRefName': 'topic'}
             pc.branch_head = lambda *_: 'a' * 40
             pc.claim = lambda *_: True
             pc.set_state = lambda *_, **__: None
             pc.chain_label = lambda *_: None
             pc.log = lambda *_: None
             pc.ledger = lambda **_: None
-            pc.fold_or_red = lambda *_: True
+            pc.fold_or_red = lambda *_, **__: 'a' * 40
+            pc.fetch = lambda *_: 'b' * 40
+            pc.contains_main = lambda *_: True
             pc.ci_red = lambda *_: [{'name': 'ci/tests', 'detailsUrl': 'https://example.test/runs/1/job/2'}]
             pc.foreign_platform_ci_failures = lambda *_: ['tests (macOS)']
             pc.sh = lambda *_args, **_kwargs: types.SimpleNamespace(returncode=0, stdout=(

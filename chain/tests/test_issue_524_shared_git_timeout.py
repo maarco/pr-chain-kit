@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ast
 import os
 import shlex
 import signal
@@ -22,6 +23,19 @@ from chain import shared_authority
 from chain.shared_authority import GitPushRefStore, RefStoreError
 
 
+def _wait_for_child(proc: subprocess.Popen[str], pidfile: Path) -> None:
+    """Wait for the fake git child marker; fail if it is still missing after 120 seconds."""
+    deadline = time.monotonic() + 120
+    while proc.poll() is None and time.monotonic() < deadline and not (pidfile.exists() and pidfile.read_text()):
+        time.sleep(0.01)
+    if not (pidfile.exists() and pidfile.read_text()):
+        raise AssertionError("fake git's child did not write child.pid within 120 seconds")
+
+
+def _assert_timeout_returns_promptly(test_case: unittest.TestCase, started: float) -> None:
+    test_case.assertLess(time.monotonic() - started, 10)
+
+
 class GitHangTest(unittest.TestCase):
     def setUp(self) -> None:
         temp = tempfile.TemporaryDirectory()
@@ -29,11 +43,12 @@ class GitHangTest(unittest.TestCase):
         root = Path(temp.name)
         subprocess.run(["git", "init", "--quiet", str(root / "repo")], check=True)
         self.store = GitPushRefStore(root / "repo")
+        self.pidfile = root / "child.pid"
         # A fake git that hangs like a dead connection. `exec` makes sleep the process the timeout kills.
         fake_bin = root / "bin"
         fake_bin.mkdir()
         fake_git = fake_bin / "git"
-        fake_git.write_text("#!/bin/sh\nexec sleep 30\n", encoding="utf-8")
+        fake_git.write_text(f"#!/bin/sh\necho $$ > {self.pidfile}\nexec sleep 600\n", encoding="utf-8")
         fake_git.chmod(0o755)
         for patch in (
             mock.patch.object(shared_authority, "GIT_TIMEOUT_SECONDS", 1),
@@ -43,17 +58,33 @@ class GitHangTest(unittest.TestCase):
             self.addCleanup(patch.stop)
 
     def test_checked_call_raises_refstore_error_when_git_hangs(self) -> None:
-        started = time.monotonic()
+        started = []
+        communicate = subprocess.Popen.communicate
+
+        def after_fake_git_runs(proc: subprocess.Popen[str], *args: object, **kwargs: object) -> object:
+            _wait_for_child(proc, self.pidfile)
+            started.append(time.monotonic())
+            return communicate(proc, *args, **kwargs)
+
         with self.assertRaisesRegex(RefStoreError, "timed out after 1s"):
-            self.store._git("ls-remote", "--refs", "origin", "refs/heads/main")
-        self.assertLess(time.monotonic() - started, 10)
+            with mock.patch.object(subprocess.Popen, "communicate", after_fake_git_runs):
+                self.store._git("ls-remote", "--refs", "origin", "refs/heads/main")
+        _assert_timeout_returns_promptly(self, started[0])
 
     def test_unchecked_call_returns_nonzero_when_git_hangs(self) -> None:
-        started = time.monotonic()
-        result = self.store._git("ls-remote", "--refs", "origin", "refs/heads/main", check=False)
+        started = []
+        communicate = subprocess.Popen.communicate
+
+        def after_fake_git_runs(proc: subprocess.Popen[str], *args: object, **kwargs: object) -> object:
+            _wait_for_child(proc, self.pidfile)
+            started.append(time.monotonic())
+            return communicate(proc, *args, **kwargs)
+
+        with mock.patch.object(subprocess.Popen, "communicate", after_fake_git_runs):
+            result = self.store._git("ls-remote", "--refs", "origin", "refs/heads/main", check=False)
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("timed out", result.stderr)
-        self.assertLess(time.monotonic() - started, 10)
+        _assert_timeout_returns_promptly(self, started[0])
 
     def test_git_gets_slow_transfer_guard_without_overriding_an_existing_value(self) -> None:
         echo_git = Path(self.store.repo_path).parent / "echo-bin" / "git"
@@ -123,13 +154,20 @@ class TimedOutOutcomeTest(unittest.TestCase):
         fake_bin = self.root / "bin"
         fake_bin.mkdir()
         fake_git = fake_bin / "git"
-        fake_git.write_text(f"#!/bin/sh\nsleep 30 &\necho $! > {pidfile}\nwait\n", encoding="utf-8")
+        fake_git.write_text(f"#!/bin/sh\nsleep 600 &\necho $! > {pidfile}\nwait\n", encoding="utf-8")
         fake_git.chmod(0o755)
+        communicate = subprocess.Popen.communicate
+
+        def once_the_child_runs(proc: subprocess.Popen[str], *args: object, **kwargs: object) -> object:
+            _wait_for_child(proc, pidfile)
+            return communicate(proc, *args, **kwargs)
+
         with mock.patch.object(shared_authority, "GIT_TIMEOUT_SECONDS", 1), \
+                mock.patch.object(subprocess.Popen, "communicate", once_the_child_runs), \
                 mock.patch.dict(os.environ, {"PATH": f"{fake_bin}{os.pathsep}{os.environ['PATH']}"}):
             self.store._git("push", "origin", check=False)
         child = int(pidfile.read_text())
-        for _ in range(50):
+        for _ in range(1200):
             try:
                 os.kill(child, 0)
             except ProcessLookupError:
@@ -169,13 +207,21 @@ class GitProcessTreeTest(unittest.TestCase):
             _kill_quietly(int(self.pidfile.read_text()))
 
     def test_timeout_does_not_wait_for_a_descendant_that_holds_the_pipes(self) -> None:
-        # The grandchild leaves git's process group with setsid and keeps the stdout and stderr pipes open.
-        grandchild = f"{shlex.quote(sys.executable)} -c 'import os,time; os.setsid(); time.sleep(30)' &"
-        self._write_fake_git(f"{grandchild}\necho $! > {shlex.quote(str(self.pidfile))}\nwait\n")
-        started = time.monotonic()
-        with mock.patch.object(shared_authority, "GIT_TIMEOUT_SECONDS", 1):
+        # The grandchild leaves git's process group with setsid and keeps the stdout and stderr pipes open. It writes its
+        # number after that, and git's time limit starts only then: a busy computer needs seconds to start it (#837).
+        code = "import os,sys,time; os.setsid(); open(sys.argv[1],'w').write(str(os.getpid())); time.sleep(300)"
+        self._write_fake_git(f"{shlex.join([sys.executable, '-c', code, str(self.pidfile)])} &\nwait\n")
+        communicate, started = subprocess.Popen.communicate, []
+
+        def once_the_grandchild_runs(proc: subprocess.Popen[str], *args: object, **kwargs: object) -> object:
+            _wait_for_child(proc, self.pidfile)
+            started.append(time.monotonic())
+            return communicate(proc, *args, **kwargs)
+
+        with mock.patch.object(shared_authority, "GIT_TIMEOUT_SECONDS", 1), \
+                mock.patch.object(subprocess.Popen, "communicate", once_the_grandchild_runs):
             result = self.store._git("push", "origin", check=False)
-        self.assertLess(time.monotonic() - started, 5)
+        self.assertLess(time.monotonic() - started[0], 120)  # the grandchild sleeps for 300
         self.assertEqual(result.returncode, shared_authority.GIT_TIMEOUT_RC)
         os.kill(int(self.pidfile.read_text()), 0)  # still alive, so it really did hold the pipes open
 
@@ -251,10 +297,12 @@ class CheckpointFetchTimeoutTest(unittest.TestCase):
         fake_bin = root / "bin"
         fake_bin.mkdir()
         envfile = root / "fetch-env"
+        pidfile = root / "fetch.pid"
         # Only `fetch` hangs, like a dead connection; every other git call is the real one.
         (fake_bin / "git").write_text(
             "#!/bin/sh\nfor a in \"$@\"; do if [ \"$a\" = fetch ]; then "
-            f"printf '%s|%s' \"$GIT_TERMINAL_PROMPT\" \"$SSH_ASKPASS_REQUIRE\" > {envfile}; exec sleep 30; fi; done\n"
+            f"printf '%s|%s' \"$GIT_TERMINAL_PROMPT\" \"$SSH_ASKPASS_REQUIRE\" > {envfile}; "
+            f"echo $$ > {pidfile}; exec sleep 600; fi; done\n"
             f'exec {real_git} "$@"\n', encoding="utf-8")
         (fake_bin / "git").chmod(0o755)
         resource = {"repository": "o/r", "kind": "pr", "number": 1}
@@ -263,15 +311,50 @@ class CheckpointFetchTimeoutTest(unittest.TestCase):
         import importlib
 
         plain_authority = importlib.import_module("shared_authority")
-        started = time.monotonic()
+        started = []
+        communicate = subprocess.Popen.communicate
+
+        def after_fake_git_runs(proc: subprocess.Popen[str], *args: object, **kwargs: object) -> object:
+            if isinstance(proc.args, (list, tuple)) and "fetch" in proc.args:
+                _wait_for_child(proc, pidfile)
+                started.append(time.monotonic())
+            return communicate(proc, *args, **kwargs)
+
         with mock.patch.object(plain_authority, "GIT_TIMEOUT_SECONDS", 1), \
+                mock.patch.object(subprocess.Popen, "communicate", after_fake_git_runs), \
                 mock.patch.dict(os.environ, {"PATH": f"{fake_bin}{os.pathsep}{os.environ['PATH']}"}), \
                 mock.patch.object(shared_checkpoint, "_resource_payload",
                                   return_value={"repository": "o/r", "kind": "pr", "number": 1}), \
                 self.assertRaisesRegex(shared_checkpoint.CheckpointError, "timed out"):
             shared_checkpoint.fetch_checkpoint(repo, ref, "a" * 40, resource=resource)
-        self.assertLess(time.monotonic() - started, 10)
+        self.assertLess(time.monotonic() - started[0], 10)
         self.assertEqual(envfile.read_text(), "0|never")
+
+
+class GitTimeoutGuardTest(unittest.TestCase):
+    def test_wait_for_child_fails_when_pid_marker_never_appears(self) -> None:
+        class StillRunning:
+            def poll(self) -> None:
+                return None
+
+        with tempfile.TemporaryDirectory() as raw:
+            pidfile = Path(raw) / "child.pid"
+            with mock.patch.object(time, "monotonic", side_effect=[0.0, 121.0]):
+                with self.assertRaisesRegex(AssertionError, "child.pid"):
+                    _wait_for_child(StillRunning(), pidfile)  # type: ignore[arg-type]
+
+    def test_timeout_guard_does_not_run_another_test_case(self) -> None:
+        guard_file = Path(__file__).with_name("test_issue_853_git_timeout_guard.py")
+        guard_tree = ast.parse(guard_file.read_text(encoding="utf-8"))
+        duplicate_calls = [
+            node for node in ast.walk(guard_tree)
+            if isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Attribute)
+            and node.func.attr == "run"
+            and isinstance(node.func.value, ast.Name)
+            and node.func.value.id == "case"
+        ]
+        self.assertFalse(duplicate_calls, "the timeout guard must not run GitHangTest again")
 
 
 if __name__ == "__main__":

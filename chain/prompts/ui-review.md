@@ -12,6 +12,7 @@ Terminal screenshots: {{TERM_SHOTS}}
 
 <!--PR_FOCUS-->
 
+{{FIXER_EVIDENCE}}
 {{GUIDE}}
 
 ## What the scratch stack can and cannot show (know this before you plan)
@@ -35,18 +36,18 @@ So any behavior that needs a reply, a peer or a timed event must be STAGED. Stag
    separately, THE shot that shows this PR's own changed behavior.
 2. Get THE shot. Try these in order and stop at the first that works; write each attempt and its last output line in plan.md.
    a. The PR's own recipe: follow `## How to see it` in pr.md literally.
-   b. The PR's browser proof: `git -C {{WT}} diff --name-only {{MAIN}}...{{HEAD}} -- '{{FE}}/tests/*.mjs'`.
+   b. The PR's browser proof: `git -C "{{WT}}/{{FE}}" diff --relative --name-only {{MAIN}}...{{HEAD}} -- 'tests/*.mjs'`.
       A proof stages replies, peers and timing against the real built frontend and saves screenshots. Read its first 30 lines
       and `grep -n "process.env" <proof file>` for its switches (a scenario filter, a build folder, a browser path). {{WT}} is your own
       disposable worktree: building in it is allowed. From `{{WT}}/{{FE}}` run
-      `npm run build 2>&1 | tail -5` (skip when `dist/` exists) and
-      `{{PW_CACHE}} HOME={{SCRATCH_HOME}}{{ENV}} <scenario switch> node tests/<proof>.mjs {{DIR}}/proof 2>&1 | tail -30`
+      `npm run build 2>&1 | tail -5` (skip when `dist/index.html` exists; only the project's build folder is writable there) and
+      `{{PW_CACHE}} HOME={{SCRATCH_HOME}}{{ENV}} <scenario switch> node "<proof path printed by the git diff above>" {{DIR}}/proof 2>&1 | tail -30`
       (the scenario switch is an env variable such as `HISTORY_PROOF_SCENARIOS=<scenario name>`; the browsers path is needed because the scratch HOME has no browser).
       Then copy the one or two proof screenshots that show the behavior to `{{SHOTS}}/proof-<name>.png`: only PNG files at the
       top level of {{SHOTS}} are posted on the PR.
       Run only the scenario(s) this PR adds or changes. A proof needs no running stack, so it works even when the stack is broken.
-   c. Your own staging on the given stack: copy {{UI_SHOOT}} and `{{WT}}/chain/screenshot_quality.py` into {{DIR}}, edit
-      the shooter copy (the page object is `pg`), and use
+   c. Your own staging on the given stack: copy {{UI_SHOOT}} into {{DIR}}; when that shooter imports `screenshot_quality`,
+      also copy {{UI_SHOOT_QUALITY}} into {{DIR}}. Edit the shooter copy (the page object is `pg`), and use
       Playwright route interception or injected events to feed the page the reply, peer message or error it needs.
    d. Terminal (Kind C): the script already ran the tmux specs this PR adds or changes and saved every checked screen as
       {{SHOTS}}/term-*.png (see Terminal screenshots above). For a state those specs do not reach, write a spec: copy one
@@ -61,8 +62,9 @@ So any behavior that needs a reply, a peer or a timed event must be STAGED. Stag
    resize or a theme change shows the settled page.
 3. Shoot the rest with `{{UI_SHOOT}}`:
    `uv run -q --no-project --with playwright==1.62.0 python -I {{UI_SHOOT}} --url {{STACK_URL}} --routes <r1,r2> --out {{SHOTS}}`
-   It checks every PNG before returning control to you and reloads and re-shoots a blank image once. If it still reports
-   blank screenshots, stop without opening those PNGs or continuing the review; write `NO-VERDICT`. It writes dark and light
+   `--routes` takes only addresses the app really has; reach every other screen with clicks in a copy of the screenshot script.
+   It checks each PNG and reloads blank images once. If blanks persist, read the output for asset or page errors; the
+   address may not exist. Stop without opening those PNGs or continuing; write `NO-VERDICT`. It writes dark and light
    at 1440x900, 820 wide and 390 wide, plus overflow.json. Kind A: every changed state gets shots at
    every size and theme. Kind B: the affected screen in its empty, filled and long-text states is enough; this is a regression
    sweep, not a design review. Missing coverage is your job, not a finding: a state that a click, typed input or narrow width
@@ -83,7 +85,7 @@ So any behavior that needs a reply, a peer or a timed event must be STAGED. Stag
 
 | First line | Use it when |
 |---|---|
-| `PASS` | THE shot shows this PR's changed behavior (live or staged) and no P0, P1 or P2 was found. Never PASS on unrelated screens (#790 passed on an error screen that never showed the change). |
+| `PASS` | THE shot shows this PR's changed behavior (live or staged) and no P0, P1 or P2 was found. Never PASS on unrelated screens. |
 | `FAIL` | a shot you took shows a P0, P1 or P2 that this PR's diff causes. |
 | `STACK-BROKEN` | The tools broke, not the PR: the terminal screenshot tool exited 2, or (Kind A) only after this: you waited 60 seconds and reloaded once, the stack still shows a version-mismatch banner, a session that never starts, or a blank or error page, AND you cannot tie that to a line in this PR's diff. Paste the last relevant line of engine.log and web.log. A broken stack is never a FAIL finding. For Kind B use the proof (2b) instead; a broken stack does not stop it. |
 

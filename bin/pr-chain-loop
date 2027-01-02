@@ -35,6 +35,8 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "chain"))
 import config  # noqa: E402
 import github  # the one GitHub client: guard blocks, budgets, scrub (#353)
+import shared_activity  # noqa: E402
+import doctor_report  # noqa: E402  board diagnostic freshness and one-flight scheduling
 from atomic import write_json_atomic
 from config import CFG as CONF  # noqa: E402  pr-chain.toml: paths.work etc.
 
@@ -56,6 +58,7 @@ NOTED_PAUSE = 0  # the GitHub block end the loop last announced: each block is a
 UPDATE_ROOT = None
 UPDATE_MODULE = None
 UPDATE_RELEASE = Path(__file__).resolve().parents[1]
+HANDOVER = "PR_CHAIN_LOOP_JOBS"  # the running jobs of a loop that restarts on another release
 try:
     kit_root = Path(config.__file__).resolve().parents[1]
     sys.path.insert(0, str(kit_root))
@@ -92,7 +95,7 @@ def ours(cmdline):
 
 
 def process_repo(pid):
-    """Identify an untagged local process from its environment or the config it loads."""
+    """Identify a local process from its environment, config, or explicit repo argument."""
     try:
         proc = Path(f"/proc/{pid}")
         env = dict(item.split(b"=", 1) for item in (proc / "environ").read_bytes().split(b"\0") if b"=" in item)
@@ -126,7 +129,17 @@ def process_repo(pid):
         slug = data.get("repo", {}).get("slug")
         return slug if isinstance(slug, str) and slug else None
     except (OSError, ValueError, KeyError, TypeError, UnicodeError, AttributeError):
-        return None
+        try:
+            command = subprocess.run(
+                ["/bin/ps", "-p", str(pid), "-o", "command="],
+                capture_output=True,
+                text=True,
+                check=False,
+            ).stdout
+        except (OSError, subprocess.SubprocessError, ValueError):
+            return None
+        match = re.search(r"(?:^|\s)--repo\s+(\S+)(?:\s|$)", command)
+        return match.group(1) if match else None
 
 
 def chains_out():
@@ -155,11 +168,15 @@ def spawn_logged(log, *args):
     return p, pos
 
 
-def spawn_logged_current(log, *args, allow_exec=True):
+def spawn_logged_current(log, *args, allow_exec=True, allow_during_drain=False):
     if UPDATE_ROOT is None:
         return spawn_logged(log, *args)
     result = UPDATE_MODULE.launch_if_current(
-        UPDATE_ROOT, UPDATE_RELEASE, lambda: spawn_logged(log, *args)
+        UPDATE_ROOT,
+        UPDATE_RELEASE,
+        lambda: spawn_logged(log, *args),
+        repo_slug=CONF.slug,
+        allow_during_drain=allow_during_drain,
     )
     if result is None:
         if not allow_exec:
@@ -263,6 +280,33 @@ def resume_slot(running, last_resume, now, backoff_of):
     return slot if slot and now >= backoff_of(slot) else None
 
 
+def maybe_start_doctor_report(running, last_attempt, now=None):
+    now = time.time() if now is None else now
+    last_attempt = max(last_attempt, doctor_report.last_attempt(WORK))
+    if not doctor_report.refresh_due(WORK, now, last_attempt, "doctor-report" in running):
+        return last_attempt
+    log = WORK / "logs" / "doctor-report.log"
+    launched = spawn_logged_current(log, "doctor", "--read-only", allow_exec=not running)
+    if launched is None:
+        return last_attempt
+    process, pos = launched
+    running["doctor-report"] = [process, log, pos]
+    return now
+
+
+def looking(running):
+    """The running resume slots whose pass works on no PR right now (#953)."""
+    return [s for s in RESUME_SLOTS if s in running and shared_activity.is_looking(WORK, running[s][0].pid)]
+
+
+def threads_out(running):
+    """(threads in use, resume passes among them). The batch step uses none, and neither does a pass that only looks (#953)."""
+    looks = len(looking(running))
+    resuming = sum(str(name).startswith("resume") for name in running) - looks
+    maintenance = int("doctor-report" in running)
+    return max(len(running) - int("batch-step" in running) - maintenance, chains_out()) - looks, resuming
+
+
 def limited(res, rc):
     """A GitHub block ended this child: exit 75 (github.EX_LIMITED), or a RESULT line that starts with LIMITED."""
     return rc == github.EX_LIMITED or (res or "").startswith("LIMITED")
@@ -314,24 +358,53 @@ def nap(secs):
         time.sleep(5)
 
 
-def _reexec_if_selected(idle):
+class JobFromBefore:
+    """A job that this process started before it restarted on another release. `exec` keeps the process, so the job is
+    still its child and can be waited for (#949)."""
+
+    def __init__(self, pid):
+        self.pid, self.returncode = pid, None
+
+    def poll(self):
+        if self.returncode is None:
+            try:
+                pid, status = os.waitpid(self.pid, os.WNOHANG)
+            except ChildProcessError:  # somebody else has waited for it
+                pid, status = self.pid, 0
+            if pid:
+                self.returncode = os.waitstatus_to_exitcode(status)
+        return self.returncode
+
+
+def jobs_from_before():
+    """The running jobs that came along with a restart: slot -> [process, its run log, log size when it started]."""
+    jobs = json.loads(os.environ.pop(HANDOVER, "{}"))
+    return {slot: [JobFromBefore(pid), Path(log), pos] for slot, (pid, log, pos) in jobs.items()}
+
+
+def _reexec_if_selected(running):
+    """Go on as the release that was activated meanwhile. A job runs from the folder of its own release, so nothing has
+    to end first: the running ones come along (#949)."""
     if UPDATE_ROOT is None:
         return
-    selected = UPDATE_MODULE.loop_restart_target(UPDATE_ROOT, UPDATE_RELEASE, idle=idle)
+    selected = UPDATE_MODULE.loop_restart_target(UPDATE_ROOT, UPDATE_RELEASE)
     if selected is not None:
-        say(f"all chains are idle; restarting loop on {selected.name}")
+        say(f"restarting loop on {selected.name}" + (f"; {len(running)} running job(s) come along" if running else ""))
         try:
             UPDATE_MODULE.unregister_loop(UPDATE_ROOT, os.getpid())
         except OSError:
             pass
+        os.environ[HANDOVER] = json.dumps({slot: [p.pid, str(log), pos] for slot, (p, log, pos) in running.items()})
         os.execv(sys.executable, [sys.executable, "-B", str(selected / "bin" / "pr-chain-loop")])
 
 
 def main():
     say("started")
-    running = {}  # pr -> [process, its run log, log size when it started]
+    running = jobs_from_before()  # slot -> [process, its run log, log size when it started]
+    doctor_attempt = doctor_report.last_attempt(WORK)
     last_others = 0
     last_resume = 0.0
+    last_batch_step = 0.0
     last_budget = 0.0  # when the GitHub budget was last read: every 60 s (#353)
     next_auto = 0.0  # earliest time a new `auto` may start after one ended having built nothing (11-16)
     last_drain_note = ""
@@ -351,14 +424,28 @@ def main():
                     if (config.updates_enabled() and st_now.get("status") == "available"
                             and not st_now.get("breaking") and st_now.get("staged_version")):
                         UPDATE_MODULE.request_upgrade(
-                            UPDATE_ROOT, st_now["staged_version"], requested_by="auto", config_path=config.CFG_PATH
+                            UPDATE_ROOT, st_now["staged_version"], requested_by="auto", config_path=config.CFG_PATH,
+                            repo_slug=CONF.slug,
                         )
                         say(f"auto-update requested drain for {st_now['staged_version']}")
-                    draining = UPDATE_MODULE.is_draining(UPDATE_ROOT)
+                    draining = UPDATE_MODULE.is_draining(UPDATE_ROOT, repo_slug=CONF.slug)
                 except (OSError, ValueError, RuntimeError) as exc:
                     say(f"release update check failed safely: {exc}")
             for pr in [n for n, v in running.items() if v[0].poll() is not None]:
                 p, log, pos = running.pop(pr)
+                if pr == "doctor-report":
+                    if p.returncode == github.EX_LIMITED:
+                        doctor_attempt = max(doctor_attempt, doctor_report.last_attempt(WORK), time.time())
+                        say("doctor report skipped; another read-only refresh is running")
+                    else:
+                        status = doctor_report.refresh_status(WORK)
+                        completed_at = time.time()
+                        status.update(status="success" if p.returncode == 0 else "failed",
+                                      attempted_at=completed_at, completed_at=completed_at, return_code=p.returncode)
+                        write_json_atomic(WORK / doctor_report.REFRESH_STATUS_NAME, status, indent=1)
+                        doctor_attempt = completed_at
+                        say("doctor report refreshed" if p.returncode == 0 else f"doctor report refresh failed (exit {p.returncode})")
+                    continue
                 say(f"#{pr} ended {ended(pr, p, log, pos)}")
                 slot_ended(pr, p, log, pos)
                 if str(pr).startswith(("build", "auto")):  # an empty auto backs off for IDLE s; one that worked clears it
@@ -370,7 +457,7 @@ def main():
             if time.time() - last_budget >= 60:  # the budgets for low water: one free GET /rate_limit a minute (#353)
                 last_budget = time.time()
                 poll_budget()
-            active_now = max(len(running), chains_out())
+            active_now = max(len(running) - int("batch-step" in running) - int("doctor-report" in running), chains_out())
             if UPDATE_ROOT is not None:
                 try:
                     UPDATE_MODULE.register_loop(
@@ -379,6 +466,13 @@ def main():
                         slug=CONF.slug,
                         release=UPDATE_RELEASE.name,
                         active_chains=active_now,
+                        pr=sorted({
+                            run["number"]
+                            for run in shared_activity.live_runs(WORK)
+                            if run["kind"] == "pr"
+                            and (run_repo := process_repo(run["pid"])) is not None
+                            and run_repo.casefold() == CONF.slug.casefold()
+                        }),
                         draining=bool(draining),
                     )
                 except OSError:
@@ -388,39 +482,72 @@ def main():
                     if note != last_drain_note:
                         say(f"draining for upgrade to {draining.get('target_version')} ({active_now} active chain(s) here)")
                         last_drain_note = note
-                    if active_now == 0:
-                        done = UPDATE_MODULE.complete_upgrade_if_drained(UPDATE_ROOT, config_path=config.CFG_PATH)
+                    if active_now == 0 or draining.get("requested_by") == "auto":
+                        done = UPDATE_MODULE.complete_upgrade_if_drained(
+                            UPDATE_ROOT, config_path=config.CFG_PATH, repo_slug=CONF.slug
+                        )
                         if done and done.get("state") == "done":
                             say(f"upgrade activated: {done.get('installed_version')}")
                         elif done and done.get("state") == "failed":
                             say(f"upgrade activation failed: {done.get('error')}")
-                    _reexec_if_selected(idle=active_now == 0)
-                    nap(5)
-                    continue
-                last_drain_note = ""
-                _reexec_if_selected(idle=active_now == 0)
+                    _reexec_if_selected(running=running)
+                else:
+                    last_drain_note = ""
+                    _reexec_if_selected(running=running)
             if STOP.exists():
                 break
             until = start_pause()
             if until:  # GitHub's block is on: no resume, run or auto start; 60 s naps keep the budget poll and STOP going
+                paused_at = time.time()
+                if doctor_report.refresh_due(WORK, paused_at, doctor_attempt, "doctor-report" in running):
+                    status = doctor_report.refresh_status(WORK)
+                    status.update(status="failed", attempted_at=paused_at, completed_at=paused_at,
+                                  return_code=github.EX_LIMITED, pid=None, process_start=None)
+                    write_json_atomic(WORK / doctor_report.REFRESH_STATUS_NAME, status, indent=1)
+                    doctor_attempt = paused_at
+                    say("doctor report refresh skipped; GitHub is rate limited")
                 nap(min(60, until - time.time()))
                 continue
+            doctor_attempt = maybe_start_doctor_report(running, doctor_attempt)
             limit = threads()
             # resume (approved PRs, WAITING-CI, refused merges) runs beside the chains, at most every 3 min: each child takes
             # its own lock and lands each PR under that PR's claim, so a second child may start while one is stuck on a fixer
             # (#388). It used to wait for every chain to end, so approvals sat for hours (11-14).
-            free_resume = resume_slot(running, last_resume, time.time(), backoff_until)
-            if free_resume:
+            # A resume child never waits for a free thread, so approved PRs do not wait for a long chain to end.
+            # Two passes overlap, so a waiting upgrade starts new ones only for its first minutes: then the last one can end (#363).
+            waited = time.time() - (draining.get("requested_at") or time.time()) if draining is not None else 0
+            # A pass that only looks is not stuck on a fixer, so nothing starts beside it (#953).
+            free_resume = None if looking(running) else resume_slot(running, last_resume, time.time(), backoff_until)
+            if free_resume and waited < CONF.updates_drain_resume_minutes * 60:
                 log = WORK / "logs" / f"{free_resume}.log"  # resume.log for the first child, resume2.log for the second
-                launched = spawn_logged_current(log, "resume", allow_exec=not running)
+                launched = spawn_logged_current(log, "resume", allow_exec=not running, allow_during_drain=True)
                 if launched is not None:
                     p, pos = launched
                     running[free_resume] = [p, log, pos]
                     last_resume = time.time()
+            # Batch planning and landing has a turn of its own. It does not use a resume slot or wait for a thread;
+            # its batch-step lock serializes turns, and the command queues any long chain for a normal resume pass.
+            if "batch-step" not in running and time.time() - last_batch_step >= 180:
+                log = WORK / "logs" / "batch-step.log"
+                launched = spawn_logged_current(log, "batch-step", allow_exec=not running, allow_during_drain=True)
+                if launched is not None:
+                    p, pos = launched
+                    running["batch-step"] = [p, log, pos]
+                    last_batch_step = time.time()
+            if draining is not None:
+                nap(5)
+                continue
             # Shared selection is one policy decision over issues and PRs. Use the normal auto entry in every
             # available slot so its configured ordering applies before any PR is started, including at threads=1.
             # NO-BUILD is enforced by shared selection for issue work while it still permits eligible PRs.
-            while (n_out := max(len(running), chains_out())) < limit and time.time() >= next_auto:
+            # Resume children use up the limit too, but one thread always stays for new work: a pass over every parked PR can
+            # last for hours (#719).
+            while time.time() >= next_auto:
+                n_out, resuming = threads_out(running)  # counted again before each start: a pass may have begun to work
+                if n_out - resuming >= max(limit - resuming, 1):
+                    break
+                if last_batch_step and time.time() - last_batch_step >= 170:
+                    break  # leave one loop nap to reach the 180 s batch deadline on time
                 slot = auto_slot(running)
                 if slot is None or start_pause():
                     break
@@ -432,16 +559,20 @@ def main():
                 p, pos = launched
                 running[slot] = [p, log, pos]
                 time.sleep(2)  # let the shared claim settle before another auto selection
-            others = max(0, chains_out() - len(running))
+            known_chains = len(running) - int("batch-step" in running) - int("doctor-report" in running)
+            others = max(0, chains_out() - known_chains)
             if others and others != last_others:
                 say(f"{others} chain(s) this loop did not start still out; they count against the {limit} thread(s)")
             last_others = others
-            _reexec_if_selected(idle=not running and not others)
+            _reexec_if_selected(running=running)
             if running or others:
-                nap(10)
+                wait = 10
             else:
                 say(f"no free PR; next look in {IDLE} s")
-                nap(IDLE)
+                wait = IDLE
+            if last_batch_step:
+                wait = min(wait, max(1, last_batch_step + 180 - time.time()))
+            nap(wait)
         say("STOP file present; stopped")
     finally:
         if UPDATE_ROOT is not None:

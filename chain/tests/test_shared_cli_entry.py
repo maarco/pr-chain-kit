@@ -4,15 +4,15 @@ from __future__ import annotations
 
 import json
 import os
-import shutil
 import subprocess
 import sys
 import tempfile
 import unittest
 from pathlib import Path
 
+from template_config import copy_template
+
 ROOT = Path(__file__).resolve().parents[2]
-PROPOSED = ROOT / "docs" / "specs" / "github-coordination" / "proposed"
 
 
 class SharedCliEntryTests(unittest.TestCase):
@@ -20,7 +20,7 @@ class SharedCliEntryTests(unittest.TestCase):
         with tempfile.TemporaryDirectory(prefix="shared-cli-entry-") as temp:
             scratch = Path(temp)
             config_dir = scratch / "config"
-            shutil.copytree(PROPOSED, config_dir)
+            copy_template(config_dir)
 
             settings_path = config_dir / "settings.json"
             settings = json.loads(settings_path.read_text(encoding="utf-8"))
@@ -180,7 +180,7 @@ class SharedCliEntryTests(unittest.TestCase):
             gh.chmod(0o755)
 
             config_dir = scratch / "config"
-            shutil.copytree(PROPOSED, config_dir)
+            copy_template(config_dir)
             settings_path = config_dir / "settings.json"
             settings = json.loads(settings_path.read_text(encoding="utf-8"))
             settings["repo"].update(slug=slug, checkout=str(checkout), default_branch="main", python=sys.executable)

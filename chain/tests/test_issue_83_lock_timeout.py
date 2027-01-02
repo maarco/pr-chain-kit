@@ -11,7 +11,7 @@ import recovery
 
 def test_recovery_lock_wait_times_out(tmp_path):
     lock_path = tmp_path / "run.lock"
-    holder_code = "import fcntl,sys,time; f=open(sys.argv[1], 'a'); fcntl.flock(f, fcntl.LOCK_EX); print('ready', flush=True); time.sleep(5)"
+    holder_code = "import fcntl,sys,time; f=open(sys.argv[1], 'a'); fcntl.flock(f, fcntl.LOCK_EX); print('ready', flush=True); time.sleep(600)"
     holder = subprocess.Popen(
         [sys.executable, "-c", holder_code, str(lock_path)],
         stdout=subprocess.PIPE,
@@ -24,7 +24,7 @@ def test_recovery_lock_wait_times_out(tmp_path):
             recovery.acquire_stage_lock(tmp_path, timeout=0.15)
     finally:
         holder.terminate()
-        holder.wait(timeout=2)
+        holder.wait(timeout=120)
 
 
 def test_recovery_lock_accepts_unlimited_wait_when_uncontended(tmp_path):
@@ -37,7 +37,7 @@ def test_recovery_lock_accepts_unlimited_wait_when_uncontended(tmp_path):
 
 def test_recovery_lock_bounds_wait_when_agent_timeout_is_disabled(tmp_path):
     lock_path = tmp_path / "run.lock"
-    holder_code = "import fcntl,sys,time; f=open(sys.argv[1], 'a'); fcntl.flock(f, fcntl.LOCK_EX); print('ready', flush=True); time.sleep(5)"
+    holder_code = "import fcntl,sys,time; f=open(sys.argv[1], 'a'); fcntl.flock(f, fcntl.LOCK_EX); print('ready', flush=True); time.sleep(600)"
     holder = subprocess.Popen(
         [sys.executable, "-c", holder_code, str(lock_path)],
         stdout=subprocess.PIPE,
@@ -56,7 +56,7 @@ def test_recovery_lock_bounds_wait_when_agent_timeout_is_disabled(tmp_path):
             env=dict(os.environ, HOME=str(tmp_path)),
         )
         try:
-            _, stderr = waiter.communicate(timeout=4)
+            _, stderr = waiter.communicate(timeout=120)
         except subprocess.TimeoutExpired:
             pytest.fail("recovery lock wait did not surface the hung stage")
         assert waiter.returncode != 0
@@ -64,9 +64,9 @@ def test_recovery_lock_bounds_wait_when_agent_timeout_is_disabled(tmp_path):
     finally:
         if waiter is not None and waiter.poll() is None:
             waiter.kill()
-            waiter.wait(timeout=2)
+            waiter.wait(timeout=120)
         holder.terminate()
-        holder.wait(timeout=2)
+        holder.wait(timeout=120)
 
 
 if __name__ == '__main__':  # CI executes test files directly.

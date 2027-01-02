@@ -118,7 +118,7 @@ def land(required_red=False, required_result="SUCCESS", classic_required=False, 
     work = fake / "work"
     env = {k: v for k, v in os.environ.items()
            if not k.startswith(("GH_", "GITHUB_", "KIT_", "PR_CHAIN_", "LAND_"))}
-    env.update(PATH=f"{fake}{os.pathsep}{os.environ['PATH']}", FAKE_GH=str(fake), KIT_REPO="owner/name",
+    env.update(PATH=f"{fake}{os.pathsep}{os.environ['PATH']}", FAKE_GH=str(fake), KIT_MERGE_BOT_WAIT="240", KIT_REPO="owner/name",
                KIT_MERGER="bot", KIT_CHECKS="ci/tests", KIT_WORK=str(work), LAND_PAUSE="0")
     args = [sys.executable, "-B", "-c", clock_shim,
             str(root / "agent-kit/land/land_pr.py"), "1", head, "reviewer", head, "rev"]

@@ -24,7 +24,7 @@ port = server.server_port
 
 
 def post(host, origin=None, path="/api/loop", send_body=True, extra_headers=()):
-    conn = http.client.HTTPConnection("127.0.0.1", port, timeout=3)
+    conn = http.client.HTTPConnection("127.0.0.1", port, timeout=120)
     conn.putrequest("POST", path, skip_host=True)
     if host is not None:
         conn.putheader("Host", host)

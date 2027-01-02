@@ -34,6 +34,11 @@ from inspect import signature
 from pathlib import Path
 from typing import Any, Protocol
 
+if __package__:
+    from . import procs
+else:
+    import procs
+
 SCHEMA_VERSION = 1
 ZERO_OID = "0" * 40
 CLAIM_REF_PREFIX = "refs/heads/pr-chain-state"
@@ -44,6 +49,7 @@ _IDENTIFIER_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.:@/+~-]{0,199}$")
 GITHUB_RESET_SECONDS = 3600  # GitHub primary rate limits reset hourly
 GIT_TIMEOUT_RC = 124  # returncode a timed-out _git(check=False) call reports
 GIT_TIMEOUT_SECONDS = 60  # ponytail: one wall-clock ceiling for every git call; a healthy transfer slower than this gets cut, add per-call timeouts then
+RETRY_PAUSES = (1, 3)  # seconds before the second and the third try of a remote read or an exact ref push that failed
 
 
 class SharedAuthorityError(RuntimeError):
@@ -288,10 +294,7 @@ class RefStore(Protocol):
 def _kill_and_reap(proc: subprocess.Popen[str]) -> None:
     """Kill git's process group, reap git, and close our pipe ends."""
     # ponytail: a setsid() descendant outlives this kill; add a session or cgroup sweep if they pile up
-    try:
-        os.killpg(proc.pid, signal.SIGKILL)
-    except ProcessLookupError:
-        pass
+    procs.kill_group(proc.pid, signal.SIGKILL)
     # No communicate() after the kill: a descendant still holding the pipes would stall this call until it exits.
     proc.wait()
     for stream in (proc.stdin, proc.stdout, proc.stderr):
@@ -388,6 +391,14 @@ class GitPushRefStore:
             )
         return result
 
+    def _read_remote(self, *args: str) -> subprocess.CompletedProcess[str]:
+        """Run a git read and repeat it after a network fault (#913). A push has its own rule in compare_and_swap."""
+        for pause in (*RETRY_PAUSES, None):
+            result = self._git(*args, check=False)
+            if result.returncode in (0, GIT_TIMEOUT_RC) or pause is None:  # a timeout has waited a minute already
+                return result
+            time.sleep(pause)
+
     @staticmethod
     def _check_ref(ref: str) -> None:
         result = subprocess.run(
@@ -398,7 +409,7 @@ class GitPushRefStore:
 
     def read_ref(self, ref: str) -> str | None:
         self._check_ref(ref)
-        result = self._git("ls-remote", "--refs", self.remote, ref, check=False)
+        result = self._read_remote("ls-remote", "--refs", self.remote, ref)
         if result.returncode:
             raise RefStoreError(
                 f"could not read {ref} from {self.remote}: {result.stderr.strip()}"
@@ -416,6 +427,175 @@ class GitPushRefStore:
         self._fetch_ref_object(ref, oid)
         return oid
 
+    def list_checkpoint_refs(self) -> dict[str, str]:
+        """List the checkpoint namespace in one remote read."""
+        pattern = f"{self.staging_prefix}*"
+        result = self._read_remote("ls-remote", "--refs", self.remote, pattern)
+        if result.returncode:
+            raise RefStoreError(
+                f"could not list checkpoint refs from {self.remote}: {result.stderr.strip()}"
+            )
+        found = {}
+        for line in result.stdout.splitlines():
+            parts = line.split("\t", 1)
+            if len(parts) != 2 or not parts[1].startswith(self.staging_prefix):
+                continue
+            oid, ref = parts
+            if not _valid_oid(oid):
+                raise RefStoreError(f"remote returned an invalid object ID for {ref}")
+            if ref in found:
+                raise RefStoreError(f"remote returned duplicate values for {ref}")
+            found[ref] = oid
+        return found
+
+    def read_checkpoint_ref_oid(self, ref: str) -> str | None:
+        """Read one checkpoint ref without fetching its usually large commit."""
+        self._check_ref(ref)
+        if not ref.startswith(self.staging_prefix):
+            raise ValueError(f"ref is outside the checkpoint namespace: {ref}")
+        result = self._read_remote("ls-remote", "--refs", self.remote, ref)
+        if result.returncode:
+            raise RefStoreError(
+                f"could not read checkpoint ref from {self.remote}: {result.stderr.strip()}"
+            )
+        matches = [
+            parts[0]
+            for line in result.stdout.splitlines()
+            if len(parts := line.split("\t", 1)) == 2 and parts[1] == ref
+        ]
+        if len(matches) > 1:
+            raise RefStoreError(f"remote returned duplicate values for {ref}")
+        if not matches:
+            return None
+        if not _valid_oid(matches[0]):
+            raise RefStoreError(f"remote returned an invalid object ID for {ref}")
+        return matches[0]
+
+    def delete_checkpoint_refs(
+        self,
+        expected_refs: Mapping[str, str],
+    ) -> tuple[set[str], str | None]:
+        """Delete at most 50 checkpoint refs with leases on their claim refs."""
+        if not expected_refs:
+            return set(), None
+        checkpoint_refs = {
+            ref: expected for ref, expected in expected_refs.items()
+            if not ref.startswith(f"{CLAIM_REF_PREFIX}/")
+        }
+        claim_refs = {
+            ref: expected for ref, expected in expected_refs.items()
+            if ref.startswith(f"{CLAIM_REF_PREFIX}/")
+        }
+        if not checkpoint_refs:
+            return set(), None
+        if len(checkpoint_refs) > 50:
+            raise ValueError("a checkpoint cleanup push may delete at most 50 refs")
+        for ref, expected in checkpoint_refs.items():
+            self._check_ref(ref)
+            if not ref.startswith(self.staging_prefix):
+                raise ValueError(f"checkpoint cleanup cannot delete ref outside its namespace: {ref}")
+            if not _valid_oid(expected):
+                raise ValueError(f"checkpoint cleanup has an invalid expected object ID for {ref}")
+
+        for ref, expected in claim_refs.items():
+            self._check_ref(ref)
+            if not _valid_oid(expected):
+                raise ValueError(f"checkpoint cleanup has an invalid expected claim object ID for {ref}")
+
+        lease_args = [
+            f"--force-with-lease={ref}:{expected}"
+            for ref, expected in sorted({**checkpoint_refs, **claim_refs}.items())
+        ]
+        claim_specs = [f"{expected}:{ref}" for ref, expected in sorted(claim_refs.items())]
+        checkpoint_specs = [f":{ref}" for ref in sorted(checkpoint_refs)]
+        dry_run = self._git(
+            "push", "--dry-run", "--porcelain", *lease_args, self.remote,
+            *claim_specs, *checkpoint_specs, check=False,
+        )
+        rejected = set()
+        for line in dry_run.stdout.splitlines():
+            fields = line.split("\t")
+            if len(fields) >= 2 and fields[0] == "!":
+                target = fields[1].partition(":")[2]
+                if target:
+                    rejected.add(target)
+        if dry_run.returncode and not rejected:
+            detail = dry_run.stderr.strip() or dry_run.stdout.strip() or "git push dry-run failed"
+            return set(), detail[-240:]
+
+        rejected_claims = rejected & claim_refs.keys()
+        checkpoint_claims = {
+            ref: f"{CLAIM_REF_PREFIX}/{ref[len(self.staging_prefix):].split('/', 1)[0]}"
+            for ref in checkpoint_refs
+        }
+        remaining_claims = {
+            ref: expected for ref, expected in claim_refs.items()
+            if ref not in rejected
+        }
+        remaining_refs = {
+            ref: expected for ref, expected in checkpoint_refs.items()
+            if (
+                ref not in rejected
+                and checkpoint_claims[ref] in remaining_claims
+                and checkpoint_claims[ref] not in rejected_claims
+            )
+        }
+        if not remaining_refs:
+            detail = dry_run.stderr.strip() or dry_run.stdout.strip()
+            return set(), detail[-240:] if detail else None
+
+        lease_args = [
+            f"--force-with-lease={ref}:{expected}"
+            for ref, expected in sorted({**remaining_refs, **remaining_claims}.items())
+        ]
+        claim_specs = [f"{expected}:{ref}" for ref, expected in sorted(remaining_claims.items())]
+        checkpoint_specs = [f":{ref}" for ref in sorted(remaining_refs)]
+        command = ["push", "--porcelain", "--atomic", *lease_args, self.remote]
+        command.extend(claim_specs)
+        command.extend(checkpoint_specs)
+        pushed = self._git(*command, check=False)
+        if pushed.returncode == GIT_TIMEOUT_RC:
+            raise UnknownRefOutcome(
+                f"checkpoint deletion push to {self.remote} timed out: {pushed.stderr.strip()}"
+            )
+
+        deleted = set()
+        for line in pushed.stdout.splitlines():
+            fields = line.split("\t")
+            if len(fields) >= 2 and fields[0] == "-" and fields[1].startswith(":"):
+                ref = fields[1][1:]
+                if ref in remaining_refs:
+                    deleted.add(ref)
+        if pushed.returncode == 0:
+            detail = dry_run.stderr.strip() or dry_run.stdout.strip()
+            return set(remaining_refs), detail[-240:] if detail else None
+        detail = pushed.stderr.strip() or pushed.stdout.strip() or "git push rejected the deletion"
+        return deleted, detail[-240:]
+
+    def commit_time_utc_ms(self, oid: str) -> int:
+        if not _valid_oid(oid):
+            raise RefStoreError(f"invalid commit object ID: {oid!r}")
+        result = self._git("show", "-s", "--format=%ct", oid)
+        try:
+            return int(result.stdout.strip()) * 1000
+        except ValueError as exc:
+            raise RefStoreError(f"commit {oid} has an invalid timestamp") from exc
+
+    def pending_effect_started_at_utc_ms(self, oid: str, operation_id: str) -> int | None:
+        if not _valid_oid(oid):
+            raise RefStoreError(f"invalid commit object ID: {oid!r}")
+        result = self._git(
+            "log", "--first-parent", "--format=%H", "--fixed-strings",
+            f"--grep=pr-chain shared state {operation_id}", oid, check=False,
+        )
+        if result.returncode:
+            raise RefStoreError(f"could not inspect claim history for effect {operation_id!r}")
+        for candidate in result.stdout.splitlines():
+            pending = self.read_record(candidate).pending_effect
+            if pending is not None and pending.get("operation_id") == operation_id:
+                return self.commit_time_utc_ms(candidate)
+        return None
+
     def read_record(self, oid: str) -> ClaimRecord:
         value = self.read_json(oid, "record.json")
         return ClaimRecord.from_dict(value)
@@ -430,7 +610,7 @@ class GitPushRefStore:
             raise RefStoreError(f"commit {oid} has no readable {filename}")
         try:
             value = json.loads(result.stdout)
-        except json.JSONDecodeError as exc:
+        except ValueError as exc:
             raise RefStoreError(f"commit {oid} contains invalid JSON at {filename}") from exc
         if not isinstance(value, dict):
             raise RefStoreError(f"commit {oid}:{filename} is not a JSON object")
@@ -488,7 +668,7 @@ class GitPushRefStore:
                 value = json.loads(path.read_text(encoding="utf-8"), parse_int=_parse_observation_json_int)
             except FileNotFoundError:
                 return {}
-            except (OSError, json.JSONDecodeError) as exc:
+            except (OSError, ValueError) as exc:
                 raise RefStoreError(f"could not read local stale-observation state: {exc}") from exc
             if not isinstance(value, dict):
                 raise RefStoreError("local stale-observation state is not a JSON object")
@@ -529,7 +709,7 @@ class GitPushRefStore:
                 current = json.loads(path.read_text(encoding="utf-8"), parse_int=_parse_observation_json_int)
             except FileNotFoundError:
                 current = {}
-            except (OSError, json.JSONDecodeError) as exc:
+            except (OSError, ValueError) as exc:
                 raise RefStoreError(f"could not read local stale-observation state: {exc}") from exc
             if not isinstance(current, dict):
                 raise RefStoreError("local stale-observation state is not a JSON object")
@@ -553,7 +733,7 @@ class GitPushRefStore:
                 current = json.loads(path.read_text(encoding="utf-8"), parse_int=_parse_observation_json_int)
             except FileNotFoundError:
                 current = {}
-            except (OSError, json.JSONDecodeError) as exc:
+            except (OSError, ValueError) as exc:
                 raise RefStoreError(f"could not read local stale-observation state: {exc}") from exc
             if not isinstance(current, dict):
                 raise RefStoreError("local stale-observation state is not a JSON object")
@@ -596,8 +776,10 @@ class GitPushRefStore:
 
         A successful push response or a fresh remote read that finds every
         requested target installed is success.  If no target changed and the
-        expected values remain, the failure may be permissions, branch policy,
-        or unsupported atomic push, so it is surfaced as an error.
+        expected values remain, the same push is sent again: it names the exact
+        old and new values, so a first one that lands late only makes the second
+        one find its goal reached (#913).  A ref that git marks as refused (branch
+        policy, a hook) or a second timeout is surfaced as an error at once.
         """
         if not updates:
             raise ValueError("a ref transaction must contain at least one update")
@@ -633,35 +815,34 @@ class GitPushRefStore:
             f"{'' if new_oid is None else new_oid}:{ref}"
             for ref, (_, new_oid) in sorted(normalized.items())
         )
-        pushed = self._git(*push_args, check=False)
-        if pushed.returncode == 0:
-            return True
-        timed_out = pushed.returncode == GIT_TIMEOUT_RC
+        timeouts = 0
+        for pause in (*RETRY_PAUSES, None):
+            pushed = self._git(*push_args, check=False)
+            if pushed.returncode == 0:
+                return True
+            timeouts += pushed.returncode == GIT_TIMEOUT_RC
 
-        # Reconcile a dropped response, or establish that an expected-old check
-        # failed. Never translate an unrelated server/permission error to false.
-        try:
-            observed = {ref: self.read_ref(ref) for ref in normalized}
-        except RefStoreError as exc:
-            if timed_out:
-                raise UnknownRefOutcome(
-                    f"push to {self.remote} timed out and the remote could not be re-read"
-                ) from exc
-            raise
-        if all(observed[ref] == target for ref, (_, target) in normalized.items()):
-            return True
-        # A killed push may still land later, so after a timeout nothing short of
-        # the target proves the outcome: only a real rejection is a lost race.
-        if not timed_out and any(
-            observed[ref] not in (expected, target)
-            for ref, (expected, target) in normalized.items()
-        ):
-            return False
-        if not timed_out and any(
-            observed[ref] != expected
-            for ref, (expected, _) in normalized.items()
-        ):
-            return False
+            # Reconcile a dropped response, or establish that an expected-old check
+            # failed. Never translate an unrelated server/permission error to false.
+            try:
+                observed = {ref: self.read_ref(ref) for ref in normalized}
+            except RefStoreError as exc:
+                if timeouts:
+                    raise UnknownRefOutcome(
+                        f"push to {self.remote} timed out and the remote could not be re-read"
+                    ) from exc
+                raise
+            if all(observed[ref] == target for ref, (_, target) in normalized.items()):
+                return True
+            unchanged = all(observed[ref] == expected for ref, (expected, _) in normalized.items())
+            # A killed push may still land later, so after a timeout nothing short of
+            # the target proves the outcome: only a real rejection is a lost race.
+            if not timeouts and not unchanged:
+                return False
+            refused = any(line.startswith("!") for line in pushed.stdout.splitlines())  # --porcelain marks it so
+            if pause is None or not unchanged or refused or timeouts > 1:
+                break
+            time.sleep(pause)
         details = pushed.stderr.strip() or pushed.stdout.strip() or "no diagnostic"
         raise UnknownRefOutcome(
             f"atomic push to {self.remote} failed while refs remain unchanged: {details}"
@@ -673,9 +854,7 @@ class GitPushRefStore:
         with self._fetch_lock:
             if self._has_object(expected_oid):
                 return
-            result = self._git(
-                "fetch", "--no-tags", self.remote, f"+{ref}:{cache_ref}", check=False
-            )
+            result = self._read_remote("fetch", "--no-tags", self.remote, f"+{ref}:{cache_ref}")
             if result.returncode and not self._has_object(expected_oid):
                 raise RefStoreError(
                     f"could not fetch {ref} from {self.remote}: {result.stderr.strip()}"
@@ -691,7 +870,7 @@ class GitPushRefStore:
         # read_json is also a public utility for registries that retain an OID
         # from an earlier ref read. Fetch any current state ref and re-check;
         # state commits are parent-linked, so this brings prior objects too.
-        result = self._git("ls-remote", "--refs", self.remote, f"{CLAIM_REF_PREFIX}/*", check=False)
+        result = self._read_remote("ls-remote", "--refs", self.remote, f"{CLAIM_REF_PREFIX}/*")
         if result.returncode:
             raise RefStoreError(f"could not locate JSON commit {oid} on {self.remote}")
         refs = [line.split("\t", 1)[1] for line in result.stdout.splitlines() if "\t" in line]
@@ -806,7 +985,7 @@ class SharedAuthority:
         if not isinstance(default_branch, str) or not default_branch.strip():
             raise ValueError("default branch must be a non-empty Git branch name")
         if subprocess.run(
-            ["git", "check-ref-format", "--branch", default_branch],
+            ["git", "check-ref-format", f"refs/heads/{default_branch}"],
             capture_output=True,
             check=False,
         ).returncode:
@@ -1036,6 +1215,22 @@ class SharedAuthority:
         elif expected_oid is not None:
             raise ClaimConflict("expected revision exists but resource ref is absent")
 
+        checkpoint_ref = current.record.checkpoint_ref if current else None
+        checkpoint_oid = current.record.checkpoint_oid if current else None
+        checkpoint_operation_id = current.record.checkpoint_operation_id if current else None
+        if current and current.record.lifecycle in (ClaimLifecycle.RELEASED, ClaimLifecycle.WAITING):
+            read_checkpoint_oid = getattr(self.store, "read_checkpoint_ref_oid", None)
+            if (
+                not checkpoint_ref
+                or not checkpoint_oid
+                or not checkpoint_operation_id
+                or (
+                    callable(read_checkpoint_oid)
+                    and read_checkpoint_oid(checkpoint_ref) != checkpoint_oid
+                )
+            ):
+                checkpoint_ref = checkpoint_oid = checkpoint_operation_id = None
+
         generation = _new_id()
         now = self._utc_ms_clock()
         visible_id = now if claim_id_utc_ms is None else int(claim_id_utc_ms)
@@ -1050,9 +1245,9 @@ class SharedAuthority:
             lifecycle=ClaimLifecycle.CLAIMED,
             stage=current.record.stage if current else None,
             heartbeat_at_utc_ms=now,
-            checkpoint_ref=current.record.checkpoint_ref if current else None,
-            checkpoint_oid=current.record.checkpoint_oid if current else None,
-            checkpoint_operation_id=current.record.checkpoint_operation_id if current else None,
+            checkpoint_ref=checkpoint_ref,
+            checkpoint_oid=checkpoint_oid,
+            checkpoint_operation_id=checkpoint_operation_id,
             owned_branch_ref=owned_branch_ref or (current.record.owned_branch_ref if current else None),
             handoff_operation_id=current.record.handoff_operation_id if current else None,
             handoff_resource=current.record.handoff_resource if current else None,
@@ -1116,12 +1311,20 @@ class SharedAuthority:
             if next_sequence < current.record.heartbeat_sequence:
                 raise ClaimConflict("heartbeat sequence moved backwards")
             now = self._utc_ms_clock()
+            pending_effect = current.record.pending_effect
+            if (pending_effect is not None and pending_effect.get("kind") == "github-timeline"
+                    and (type(pending_effect.get("started_at_utc_ms")) is not int
+                         or pending_effect["started_at_utc_ms"] < 1)):
+                started_at = self._pending_effect_started_at(current, pending_effect)
+                if started_at is not None:
+                    pending_effect = {**pending_effect, "started_at_utc_ms": started_at}
             record = replace(
                 current.record,
                 lifecycle=ClaimLifecycle.WORKING,
                 heartbeat_sequence=next_sequence,
                 heartbeat_at_utc_ms=now,
                 stage=stage if stage is not None else current.record.stage,
+                pending_effect=pending_effect,
                 operation_id=op_id,
             )
             if self._commit_one(current, record):
@@ -1153,19 +1356,24 @@ class SharedAuthority:
         op_id = operation_id or _new_id()
         if current.record.operation_id == op_id:
             return current
-        record = replace(
-            current.record,
-            lifecycle=ClaimLifecycle.WAITING,
-            stage=stage if stage is not None else current.record.stage,
-            park_reason=reason,
-            wake_condition=wake_condition,
-            wake_updated_at_utc_ms=wake_updated_at_utc_ms,
-            operation_id=op_id,
-        )
-        if not self._commit_one(current, record):
-            raise ClaimConflict("claim changed while parking")
-        self._clear_observation(resource)
-        return self._snapshot_for(record)
+        for _ in range(self._max_state_retries):
+            record = replace(
+                current.record,
+                lifecycle=ClaimLifecycle.WAITING,
+                stage=stage if stage is not None else current.record.stage,
+                park_reason=reason,
+                wake_condition=wake_condition,
+                wake_updated_at_utc_ms=wake_updated_at_utc_ms,
+                operation_id=op_id,
+            )
+            if self._commit_one(current, record):
+                self._clear_observation(resource)
+                return self._snapshot_for(record)
+            latest = self.read(resource)
+            if latest is None or not _heartbeat_only_advance(current.record, latest.record):
+                raise ClaimConflict("claim changed while parking")
+            current = latest
+        raise ClaimConflict("claim changed repeatedly while parking")
 
     @_serialize_resources("resource")
     def release(
@@ -1182,19 +1390,24 @@ class SharedAuthority:
         op_id = operation_id or _new_id()
         if current.record.operation_id == op_id:
             return current
-        record = replace(
-            current.record,
-            lifecycle=ClaimLifecycle.RELEASED,
-            stage=stage if stage is not None else current.record.stage,
-            wake_condition=None,
-            wake_updated_at_utc_ms=None,
-            park_reason=None,
-            operation_id=op_id,
-        )
-        if not self._commit_one(current, record):
-            raise ClaimConflict("claim changed while releasing")
-        self._clear_observation(resource)
-        return self._snapshot_for(record)
+        for _ in range(self._max_state_retries):
+            record = replace(
+                current.record,
+                lifecycle=ClaimLifecycle.RELEASED,
+                stage=stage if stage is not None else current.record.stage,
+                wake_condition=None,
+                wake_updated_at_utc_ms=None,
+                park_reason=None,
+                operation_id=op_id,
+            )
+            if self._commit_one(current, record):
+                self._clear_observation(resource)
+                return self._snapshot_for(record)
+            latest = self.read(resource)
+            if latest is None or not _heartbeat_only_advance(current.record, latest.record):
+                raise ClaimConflict("claim changed while releasing")
+            current = latest
+        raise ClaimConflict("claim changed repeatedly while releasing")
 
     def observe_staleness(self, resource: ResourceIdentity) -> StaleObservation | None:
         """Observe an unchanged active claim using this observer's monotonic clock."""
@@ -1384,17 +1597,92 @@ class SharedAuthority:
             if pending is not None:
                 if pending.get("operation_id") != operation_id:
                     raise PendingEffect(f"effect {pending.get('operation_id')} is still unresolved")
-                if pending.get("kind") != kind or pending.get("details") != safe_details:
+                if pending.get("kind") == "github-timeline" and pending.get("batch") is not None:
+                    raise PendingEffect("batch timeline effect must be reconciled as a whole")
+                old_details = pending.get("details")
+                details_match = old_details == safe_details
+                if (kind == "github-timeline" and pending.get("kind") == kind
+                        and isinstance(old_details, dict) and isinstance(safe_details.get("body"), str)):
+                    details_match = details_match or old_details == {
+                        key: value for key, value in safe_details.items() if key != "body"
+                    }
+                if pending.get("kind") != kind or not details_match:
                     raise ClaimConflict("operation ID was reused with different effect details")
+                if kind == "github-timeline":
+                    started_at = self._pending_effect_started_at(current, pending)
+                    if (old_details != safe_details or type(pending.get("started_at_utc_ms")) is not int
+                            or pending["started_at_utc_ms"] < 1):
+                        normalized = {
+                            **pending,
+                            "details": safe_details,
+                            "started_at_utc_ms": started_at or self._utc_ms_clock(),
+                        }
+                        if not self._commit_one(current, replace(current.record, pending_effect=normalized)):
+                            continue
                 return EffectStatus(operation_id, pending=True, completed=False, started=False)
             record = replace(
                 current.record,
-                pending_effect={"operation_id": operation_id, "kind": kind, "details": safe_details},
+                pending_effect={"operation_id": operation_id, "kind": kind, "details": safe_details,
+                                "started_at_utc_ms": self._utc_ms_clock()},
                 operation_id=operation_id,
             )
             if self._commit_one(current, record):
                 return EffectStatus(operation_id, pending=True, completed=False, started=True)
         raise ClaimConflict("claim changed repeatedly while beginning effect")
+
+    def _pending_effect_started_at(self, snapshot: ClaimSnapshot, pending: Mapping[str, Any]) -> int | None:
+        started_at = pending.get("started_at_utc_ms")
+        if type(started_at) is int and started_at > 0:
+            return started_at
+        history_start = getattr(self.store, "pending_effect_started_at_utc_ms", None)
+        operation_id = pending.get("operation_id")
+        if callable(history_start) and isinstance(operation_id, str):
+            started_at = history_start(snapshot.oid, operation_id)
+            if type(started_at) is int and started_at > 0:
+                return started_at
+        commit_time = getattr(self.store, "commit_time_utc_ms", None)
+        return commit_time(snapshot.oid) if callable(commit_time) else None
+
+    @_serialize_resources("snapshot")
+    def expire_pending_timeline_effect(
+        self, snapshot: ClaimSnapshot, operation_id: str, max_age_ms: int
+    ) -> bool:
+        if type(max_age_ms) is not int or max_age_ms < 1:
+            raise ValueError("timeline effect age limit must be a positive integer")
+        current = self._require_owner(snapshot.record.resource, snapshot.record.generation, snapshot.record.run_id)
+        pending = current.record.pending_effect
+        if pending is None or pending.get("operation_id") != operation_id:
+            return False
+        if pending.get("kind") != "github-timeline":
+            return False
+        started_at = self._pending_effect_started_at(current, pending)
+        now = self._utc_ms_clock()
+        if started_at is None or now < started_at:
+            return False
+        # Let recovery resume after the limit but retain the marker and body so a later post can be confirmed.
+        return now - started_at >= max_age_ms
+
+    @_serialize_resources("snapshot")
+    def retry_pending_timeline_effect(
+        self, snapshot: ClaimSnapshot, operation_id: str, max_age_ms: int
+    ) -> bool:
+        if type(max_age_ms) is not int or max_age_ms < 1:
+            raise ValueError("timeline effect age limit must be a positive integer")
+        for _ in range(self._max_state_retries):
+            current = self._require_owner(snapshot.record.resource, snapshot.record.generation, snapshot.record.run_id)
+            pending = current.record.pending_effect
+            if pending is None or pending.get("operation_id") != operation_id:
+                return False
+            if pending.get("kind") != "github-timeline":
+                return False
+            started_at = self._pending_effect_started_at(current, pending)
+            now = self._utc_ms_clock()
+            if started_at is None or now < started_at or now - started_at < max_age_ms:
+                return False
+            retried = {**pending, "started_at_utc_ms": now, "retry_id": _new_id()}
+            if self._commit_one(current, replace(current.record, pending_effect=retried)):
+                return True
+        raise ClaimConflict("claim changed repeatedly while retrying a timeline effect")
 
     @_serialize_resources("snapshot")
     def finish_effect(
@@ -1425,6 +1713,20 @@ class SharedAuthority:
                 return EffectStatus(operation_id, pending=False, completed=True,
                                     started=False, result=safe_result)
         raise ClaimConflict("claim changed repeatedly while finishing effect")
+
+    @_serialize_resources("snapshot")
+    def drop_effect(self, snapshot: ClaimSnapshot, operation_id: str, *, unchanged: bool = False) -> bool:
+        """Forget a write the provider does not have. ``unchanged``: only while the claim is still exactly ``snapshot``."""
+        for _ in range(self._max_state_retries):
+            current = self._require_owner(snapshot.record.resource, snapshot.record.generation, snapshot.record.run_id)
+            pending = current.record.pending_effect
+            if (pending is None or pending.get("operation_id") != operation_id
+                    or (unchanged and current.oid != snapshot.oid)):
+                return False
+            if self._commit_one(current, replace(current.record, pending_effect=None,
+                                                 operation_id=f"{operation_id}:dropped")):
+                return True
+        raise ClaimConflict("claim changed repeatedly while dropping effect")
 
     @_serialize_resources("resource")
     def guarded_update_refs(

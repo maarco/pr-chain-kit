@@ -174,6 +174,8 @@
         "red": "same_findings",
         "platform_hold": "NEEDS-PERSON",
         "unfixable_gate": "NEEDS-PERSON",
+        "resource_hold": "NEEDS-PERSON",
+        "behind": "MAIN-MOVING",
         "not_red": "merge_gates",
         "dry": "DRY"
       },
@@ -360,6 +362,7 @@
       "why": "the UI review failed {count} times",
       "next": {
         "fixed": "ui_review",
+        "disputed": "ui_review",
         "nothing": "RESTING",
         "fetch_failed": "FETCH-FAILED",
         "machine_failure": "RECOVERY-RETRY"
@@ -403,7 +406,9 @@
       "do": "same_findings",
       "next": {
         "same": "RESTING",
-        "new": "fix"
+        "new": "fix",
+        "redesign": "redesign",
+        "stuck": "stuck_report"
       },
       "settings": {
         "enabled": true
@@ -1002,10 +1007,24 @@
       "do": "shared_resume_dispatch",
       "next": {
         "new_pr": "stop_check",
+        "model_limit_resume_redesign": "redesign",
+        "model_limit_resume_carry_cover": "carry_cover",
+        "model_limit_resume_review": "review",
+        "model_limit_resume_audit": "audit",
+        "model_limit_resume_ui_review": "ui_review",
+        "model_limit_resume_ui_fix": "ui_fix",
+        "model_limit_resume_ui_audit": "ui_audit",
+        "model_limit_resume_fix": "fix",
+        "model_limit_resume_land_audit": "land_audit",
+        "model_limit_resume_land_cover": "land_cover",
+        "model_limit_resume_land_fix": "land_fix",
+        "model_limit_resume_ui_final": "ui_final",
+        "model_limit_resume_shared_screenshot_approval": "shared_screenshot_approval",
         "resume_land_audit": "land_audit",
         "resume_land_try": "land_try",
         "resume_seed_check": "seed_check",
         "resume_stop_check": "stop_check",
+        "no_signal": "AWAIT-HUMAN",
         "unknown": "RECOVERY-RETRY"
       },
       "settings": {
@@ -1096,6 +1115,12 @@
       "means": "agents could not finish this run",
       "then": "back after the rest back-off; a new head resets the back-off"
     },
+    "MODEL-LIMIT": {
+      "group": "parked",
+      "means": "the account behind a stage's model command is out of usage",
+      "then": "taken up again at the same head when the pause ends; costs no retry and no label",
+      "exit_by": "taken up again by itself when the pause ends"
+    },
     "MAIN-MOVING": {
       "group": "parked",
       "retryable": true,
@@ -1175,7 +1200,7 @@
     "STUCK": {
       "group": "stopped",
       "label": "chain/stuck",
-      "means": "rest_stop rests and redesign_tries redesigns, same area keeps failing",
+      "means": "rest_stop rests or redesign_after_fails failed reviews in a row, and redesign_tries redesigns, same area keeps failing",
       "then": "one comment and one design issue; a real new push lifts it"
     },
     "NEEDS-PERSON": {
@@ -1222,8 +1247,10 @@
       "exit_by": "next scheduled selection lap"
     },
     "RECOVERY-RETRY": {
-      "group": "waiting",
-      "exit_by": "automatic retry after connectivity or safe reconciliation"
+      "group": "parked",
+      "retryable": true,
+      "means": "the workflow or a stage worker could not finish safely",
+      "then": "retried at the same head up to retry_cap"
     },
     "WAITING-PR": {
       "group": "waiting",
@@ -1297,6 +1324,10 @@
       "value": 10,
       "what": "rests across all heads before the redesign agent"
     },
+    "redesign_after_fails": {
+      "value": 8,
+      "what": "failed reviews and audits in a row, across all heads, before the redesign agent takes the findings instead of the fixer"
+    },
     "redesign_tries": {
       "value": 2,
       "what": "redesign agents before STUCK"
@@ -1344,6 +1375,14 @@
     "daily_token_cap": {
       "value": -1,
       "what": "tokens used by agents per local calendar day before new agent runs are refused; -1 = no cap"
+    },
+    "brief_findings_chars": {
+      "value": 6000,
+      "what": "characters of findings copied into a brief; longer findings are cut there and the brief names the file with the rest; -1 = never cut"
+    },
+    "failure_context_lines": {
+      "value": 40,
+      "what": "log lines kept after each failure of a check that this host cannot run"
     }
   },
   "agent_calls": {

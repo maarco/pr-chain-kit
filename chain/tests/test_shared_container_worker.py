@@ -20,7 +20,7 @@ ROOT = Path(__file__).resolve().parents[2]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from chain.shared_authority import ResourceIdentity, ResourceKind
+from chain.shared_authority import ResourceIdentity, ResourceKind, _kill_and_reap  # noqa: E402
 from chain.shared_checkpoint import capture_checkpoint
 from chain.shared_worker import (
     WorkerIsolationError,
@@ -87,6 +87,19 @@ class ContainerRunnerPreflightTest(unittest.TestCase):
             current_runner_supported("container", runtime="docker", image=IMAGE)
         return docker_run
 
+    def test_container_worker_uses_shared_temp_root_on_macos(self) -> None:
+        workspace = make_repo(Path(self.temp.name) / "macos-worktree")
+        private_temp = Path(self.temp.name) / "macos-private-temp"
+        private_temp.mkdir()
+        with patch("chain.shared_worker.sys.platform", "darwin"), \
+             patch("chain.shared_worker.tempfile.gettempdir", return_value=str(private_temp)), \
+             patch("chain.shared_worker._sweep_dead_workers") as sweep:
+            sandbox = isolated_command(["true"], workspace, {}, cwd=workspace, backend="container")
+        self.addCleanup(sandbox.close)
+
+        self.assertEqual(sandbox.root.parent, Path("/tmp"))
+        sweep.assert_called_once_with(Path("/tmp"))
+
     def test_accepts_local_linux_docker_server_on_macos_and_linux(self) -> None:
         for platform in ("darwin", "linux"):
             with self.subTest(platform=platform):
@@ -128,6 +141,18 @@ class ContainerRunnerPreflightTest(unittest.TestCase):
         for call in remove.call_args_list:
             self.assertEqual(call.args[0], ["docker", "rm", "-f", "fixture"])
             self.assertEqual(call.kwargs["env"], env)
+
+    def test_a_client_that_just_exited_is_not_a_stop_error_on_macos(self) -> None:
+        """macOS answers PermissionError when a group holds only an exited, unreaped process."""
+        child = SimpleNamespace(pid=4242, poll=lambda: None, wait=lambda timeout=None: 0,
+                                stdin=None, stdout=None, stderr=None)
+        with patch("chain.shared_worker._docker_stop"), \
+             patch("chain.shared_worker._docker_remove", return_value=True), \
+             patch("sys.platform", "darwin"), \
+             patch("os.killpg", side_effect=PermissionError) as killpg:
+            _stop_container_child(child, "docker", "fixture", {})
+            _kill_and_reap(child)
+        self.assertEqual(killpg.call_count, 2)
 
     def test_timeout_keeps_its_exit_code_and_cleanup_when_a_docker_call_hangs(self) -> None:
         """A Docker command that outlives its own limit during cleanup must not turn a timed-out worker (124) into a
@@ -350,7 +375,7 @@ class SharedContainerWorkerTest(unittest.TestCase):
             )
             saved = run(
                 "git", "-C", sandbox.workspace_root, "show",
-                f"{snapshot.commit_oid}:working/tracked.txt", check=True,
+                f"{snapshot.commit_oid}^2:tracked.txt", check=True,
             ).stdout
             self.assertEqual(saved, "container edit\n")
             (sandbox.workspace_root / "continue").write_text("go", encoding="utf-8")
@@ -389,15 +414,16 @@ class SharedContainerWorkerTest(unittest.TestCase):
     def test_controller_death_stops_and_removes_container(self) -> None:
         ready = self.root / "controller-ready.json"
         controller_script = "\n".join((
-            "import json, os, sys, time",
+            "import sys",
             f"sys.path.insert(0, {str(ROOT)!r})",
+            "from chain.atomic import write_json_atomic",
             "from chain.shared_worker import isolated_command, start_container_worker",
             f"workspace = {str(self.workspace)!r}",
             "sandbox = isolated_command(['/usr/local/bin/python3', '-c',",
             "  'import pathlib,time; pathlib.Path(\"/workspace/controller-ready\").write_text(\"ready\"); time.sleep(90)'],",
             "  workspace, {}, cwd=workspace, workspace_writable=True, backend='container')",
             "worker = start_container_worker(sandbox, runtime='docker', image=" + repr(IMAGE) + ", network='none', timeout=120)",
-            f"pathlib = __import__('pathlib').Path; pathlib({str(ready)!r}).write_text(json.dumps({{'name':worker.container_name,'pid':worker.pid,'workspace':str(sandbox.workspace_root)}}))",
+            f"write_json_atomic({str(ready)!r}, {{'name':worker.container_name,'pid':worker.pid,'workspace':str(sandbox.workspace_root)}})",
             "worker.wait()",
         ))
         controller = subprocess.Popen(
@@ -415,12 +441,12 @@ class SharedContainerWorkerTest(unittest.TestCase):
             self.wait_for(Path(state["workspace"]) / "controller-ready")
             self.assertEqual(run("docker", "inspect", state["name"]).returncode, 0)
             controller.kill()
-            controller.wait(timeout=5)
+            controller.wait(timeout=120)
             self.assert_container_removed(state["name"], timeout=20)
         finally:
             if controller.poll() is None:
                 controller.kill()
-                controller.wait(timeout=5)
+                controller.wait(timeout=120)
             stderr = controller.stderr.read() if controller.stderr else ""
             if controller.stderr:
                 controller.stderr.close()

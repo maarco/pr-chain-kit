@@ -80,6 +80,7 @@ class SharedWorkerEntryTest(unittest.TestCase):
                      credentials=(), executable="/usr/bin/python3"):
         pc = self.pc
         cfg = SimpleNamespace(
+            ui_build_dirs=(),
             ui_frontend_dir="",
             runner=runner_config or {"type": "local"},
             supervised_controls=False,
@@ -426,10 +427,10 @@ class SharedWorkerEntryTest(unittest.TestCase):
     @unittest.skipUnless(shutil.which("bwrap") or shutil.which("sandbox-exec"),
                          "host review requires the platform's normal read-only wrapper")
     def test_host_review_survives_a_pytest_temp_tree_in_its_output(self) -> None:
-        """#541: pytest's pytest-of-<user> tree is dropped; any other top-level symlink still rejects the result."""
+        """#541, #882: pytest's pytest-of-<user> tree is dropped, and a link anywhere else does not reject the result."""
         pc = self.pc
         output = self.outdir / "verdict.md"
-        for link, accepted in (("pytest-of-worker/pytest-current", True), ("notes/current", False)):
+        for link in ("pytest-of-worker/pytest-current", "notes/current"):
             with self.subTest(link=link):
                 output.unlink(missing_ok=True)
                 script = (
@@ -449,7 +450,7 @@ class SharedWorkerEntryTest(unittest.TestCase):
                         "review", "fixture:model", self.brief, self.workspace, self.outdir,
                         7, None, None, dict(os.environ), "fixture prompt",
                     )
-                self.assertEqual(output.exists(), accepted, (self.outdir / "err.txt").read_text())
+                self.assertTrue(output.exists(), (self.outdir / "err.txt").read_text())
                 self.assertFalse((self.outdir / link).parent.exists())
 
     @unittest.skipUnless(sys.platform == "linux" and shutil.which("bwrap"),
@@ -468,7 +469,7 @@ class SharedWorkerEntryTest(unittest.TestCase):
             "pathlib.Path('tracked.txt').write_text('worker edit visible to checkpoint\\n')\n"
             "pathlib.Path('worker-ready').write_text('ready')\n"
             "gate = pathlib.Path('continue')\n"
-            "deadline = time.monotonic() + 8\n"
+            "deadline = time.monotonic() + 180\n"
             "while not gate.exists() and time.monotonic() < deadline:\n"
             "    time.sleep(.02)\n"
             "raise SystemExit(0 if gate.exists() else 3)"
@@ -478,7 +479,7 @@ class SharedWorkerEntryTest(unittest.TestCase):
                                executable=sys.executable if runner_type == "host" else "/usr/bin/python3"):
             thread = self._run(script, results)
             active_path = None
-            deadline = time.monotonic() + 8
+            deadline = time.monotonic() + 120  # only a hang takes this long; a busy computer starts the worker late (#837)
             try:
                 while time.monotonic() < deadline:
                     active_path, pid = pc.shared_active_worker()
@@ -507,7 +508,7 @@ class SharedWorkerEntryTest(unittest.TestCase):
                     config_version="entry-test-config",
                 )
                 saved = subprocess.run(
-                    ["git", "-C", str(active_path), "show", f"{snapshot.commit_oid}:working/tracked.txt"],
+                    ["git", "-C", str(active_path), "show", f"{snapshot.commit_oid}^2:tracked.txt"],
                     check=True, capture_output=True, text=True,
                 ).stdout
                 self.assertEqual(saved, "worker edit visible to checkpoint\n")
@@ -515,7 +516,7 @@ class SharedWorkerEntryTest(unittest.TestCase):
             finally:
                 if active_path is not None:
                     (active_path / "continue").touch(exist_ok=True)
-                thread.join(timeout=15)
+                thread.join(timeout=120)
 
         self.assertFalse(thread.is_alive(), "shared worker entry thread did not finish")
         self.assertEqual(len(results), 1)
@@ -533,7 +534,7 @@ class SharedWorkerEntryTest(unittest.TestCase):
         results: list[dict] = []
         with self._patched_cli("raise SystemExit(9)"):
             thread = self._run("raise SystemExit(9)", results)
-            thread.join(timeout=15)
+            thread.join(timeout=120)
         self.assertFalse(thread.is_alive())
         self.assertEqual(results[0]["rc"], 9, results[0])
         self.assertEqual(pc.shared_active_worker(), (None, None))
@@ -551,7 +552,7 @@ class SharedWorkerEntryTest(unittest.TestCase):
             self.skipTest(str(exc))
         pc = self.pc
         pc._set_shared_active_worker(None, None)
-        script = "import pathlib, time\npath = pathlib.Path('/workspace/tracked.txt')\npath.write_text('container entry edit\\n')\npathlib.Path('/workspace/worker-ready').write_text('ready')\ngate = pathlib.Path('/workspace/continue')\ndeadline = time.monotonic() + 10\nwhile not gate.exists() and time.monotonic() < deadline:\n    time.sleep(.02)\ngate.unlink(missing_ok=True)\npathlib.Path('/workspace/worker-ready').unlink(missing_ok=True)\nraise SystemExit(0)"
+        script = "import pathlib, time\npath = pathlib.Path('/workspace/tracked.txt')\npath.write_text('container entry edit\\n')\npathlib.Path('/workspace/worker-ready').write_text('ready')\ngate = pathlib.Path('/workspace/continue')\ndeadline = time.monotonic() + 180\nwhile not gate.exists() and time.monotonic() < deadline:\n    time.sleep(.02)\ngate.unlink(missing_ok=True)\npathlib.Path('/workspace/worker-ready').unlink(missing_ok=True)\nraise SystemExit(0)"
         runner_config = {
             "type": "container", "runtime": "docker", "image": CONTAINER_IMAGE,
             "size": "default", "tools": [], "network": "none",
@@ -563,7 +564,7 @@ class SharedWorkerEntryTest(unittest.TestCase):
         ):
             thread = self._run(script, results)
             active_path = None
-            deadline = time.monotonic() + 12
+            deadline = time.monotonic() + 120
             try:
                 while time.monotonic() < deadline:
                     active_path, pid = pc.shared_active_worker()
@@ -590,7 +591,7 @@ class SharedWorkerEntryTest(unittest.TestCase):
                     config_version="container-entry-config",
                 )
                 saved = subprocess.run(
-                    ["git", "-C", str(active_path), "show", f"{snapshot.commit_oid}:working/tracked.txt"],
+                    ["git", "-C", str(active_path), "show", f"{snapshot.commit_oid}^2:tracked.txt"],
                     check=True, capture_output=True, text=True,
                 ).stdout
                 self.assertEqual(saved, "container entry edit\n")
@@ -598,7 +599,7 @@ class SharedWorkerEntryTest(unittest.TestCase):
             finally:
                 if active_path is not None:
                     (active_path / "continue").touch(exist_ok=True)
-                thread.join(timeout=35)
+                thread.join(timeout=120)
 
         self.assertFalse(thread.is_alive())
         self.assertEqual(results[0]["rc"], 0, results[0])

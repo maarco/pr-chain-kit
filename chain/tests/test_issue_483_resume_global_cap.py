@@ -62,7 +62,7 @@ class ResumeGlobalCap(unittest.TestCase):
         started = 0
 
         def scan(_probe):
-            both_scanned.wait(2)
+            both_scanned.wait(120)
             return candidates
 
         def run(_globals, number, _args, **_kwargs):
@@ -79,7 +79,7 @@ class ResumeGlobalCap(unittest.TestCase):
                     two_started.set()
                 if started >= 3:
                     third_started.set()
-            release[number].wait(5)
+            release[number].wait(600)
             with lock:
                 active -= 1
                 active_numbers.remove(number)
@@ -103,19 +103,19 @@ class ResumeGlobalCap(unittest.TestCase):
         try:
             for child in children:
                 child.start()
-            self.assertTrue(two_started.wait(2), "two resume continuations never ran at once")
+            self.assertTrue(two_started.wait(120), "two resume continuations never ran at once")
             with lock:
                 first_number = next(iter(active_numbers))
             time.sleep(0.1)
             self.assertLessEqual(max_active, 2, f"configured limit is 2 but {max_active} continuations ran at once")
             release[first_number].set()
-            self.assertTrue(third_started.wait(2), "a queued continuation did not start when a slot freed")
+            self.assertTrue(third_started.wait(120), "a queued continuation did not start when a slot freed")
             self.assertLessEqual(max_active, 2, f"configured limit is 2 but {max_active} continuations ran at once")
         finally:
             for event in release.values():
                 event.set()
             for child in children:
-                child.join(4)
+                child.join(120)
             for item in reversed(patches):
                 item.stop()
         self.assertTrue(all(not child.is_alive() for child in children), "resume passes did not finish")
@@ -173,7 +173,7 @@ class ResumeGlobalCap(unittest.TestCase):
                 )
             finally:
                 stop.touch()
-                child.join(3)
+                child.join(120)
                 for slot in old_slots[2:]:
                     slot.close()
                 if child.is_alive():

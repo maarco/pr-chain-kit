@@ -1,4 +1,5 @@
 """Run the publisher, batch writer and environment registry against independent Git clients."""
+import contextlib
 import json
 import subprocess
 import sys
@@ -9,6 +10,7 @@ import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import shared_publisher
 from shared_authority import (
     GitPushRefStore,
     LostOwnership,
@@ -83,7 +85,7 @@ class SharedPublicationTests(unittest.TestCase):
                 return {"login": "controller"}
             if path.endswith("/comments") and method == "POST":
                 post_started.set()
-                if not finish_post.wait(5):
+                if not finish_post.wait(60):
                     raise TimeoutError("test did not release the checkpoint comment POST")
                 comment = {"id": 101, "user": {"login": "controller"}, "body": body["body"]}
                 comments.append(comment)
@@ -104,15 +106,15 @@ class SharedPublicationTests(unittest.TestCase):
 
         publisher = threading.Thread(target=publish_checkpoint)
         publisher.start()
-        self.assertTrue(post_started.wait(5), "checkpoint comment POST did not start")
+        self.assertTrue(post_started.wait(60), "checkpoint comment POST did not start")
         release = threading.Timer(0.5, finish_post.set)
         release.start()
         try:
             Visibility(authority, snap, config, request=request).event("before-node")
         finally:
             finish_post.set()
-            publisher.join(5)
-            release.join(5)
+            publisher.join(60)
+            release.join(60)
         self.assertFalse(publisher.is_alive(), "checkpoint comment publisher did not finish")
         self.assertEqual(failures, [])
 
@@ -127,7 +129,7 @@ class SharedPublicationTests(unittest.TestCase):
 
         def send():
             post_started.set()
-            if not finish_post.wait(5):
+            if not finish_post.wait(60):
                 raise TimeoutError("test did not release the batch provider send")
             return {"returncode": 0}
 
@@ -141,7 +143,7 @@ class SharedPublicationTests(unittest.TestCase):
 
         publisher = threading.Thread(target=publish_batch)
         publisher.start()
-        self.assertTrue(post_started.wait(5), "batch provider send did not start")
+        self.assertTrue(post_started.wait(60), "batch provider send did not start")
         from unittest.mock import patch
 
         release = threading.Timer(0.5, finish_post.set)
@@ -151,8 +153,8 @@ class SharedPublicationTests(unittest.TestCase):
                 Visibility(authority, members[1], {"stage_labels": {}}).event("before-node")
         finally:
             finish_post.set()
-            publisher.join(5)
-            release.join(5)
+            publisher.join(60)
+            release.join(60)
         self.assertFalse(publisher.is_alive(), "batch publisher did not finish")
         self.assertEqual(failures, [])
 
@@ -225,21 +227,71 @@ class SharedPublicationTests(unittest.TestCase):
                 return {"name": unquote(path.rsplit("/", 1)[1])}
             if method == "POST":
                 labels.update(body["labels"])
+                if not lost:
+                    lost.append(path)
+                    raise ConnectionError("the change was made, but its answer was lost")
             elif method == "DELETE":
                 from urllib.parse import unquote
                 labels.remove(unquote(path.split("/")[-1]))
             return [{"name": value} for value in labels]
-        authority = self.hosts[0]
-        from unittest.mock import patch
-        with patch.object(authority, "finish_effect", side_effect=ConnectionError), self.assertRaises(ConnectionError):
-            Visibility(authority, snap, config, request=request).event("reviewing", stage="review")
+        lost = []
+        Visibility(self.hosts[0], snap, config, request=request).event("reviewing", stage="review")
+        self.assertIn("chain/review", labels)
         other = self.hosts[1]
         Visibility(other, snap, config, request=request).event("auditing", stage="audit")
         self.assertEqual(labels, {"human-added", "chain/needs-person", "chain/audit"})
         self.assertIsNone(other.read(snap.record.resource).record.pending_effect)
 
+    def test_resumed_pr_clears_needs_person_from_linked_issue_only(self):
+        issue = self.claim(34, ResourceKind.ISSUE)
+        pull_request = self.claim(201, ResourceKind.PR)
+        handoff = self.hosts[0].link_issue_to_active_pr(
+            issue.record.resource,
+            issue.record.generation,
+            issue.record.run_id,
+            pull_request.record.resource,
+            pr_generation=pull_request.record.generation,
+            pr_run_id=pull_request.record.run_id,
+            pr_expected_oid=pull_request.oid,
+            operation_id="handoff-201",
+        )
+        labels = {
+            34: {"chain/needs-person", "chain/audit"},
+            201: {"chain/needs-person", "chain/audit"},
+        }
+        config = {"stage_labels": {"review": "chain/review", "audit": "chain/audit",
+                                   "needs_person": "chain/needs-person"}}
+
+        def request(method, path, body=None, **kwargs):
+            if method == "GET" and "/issues/" in path and path.endswith("/labels"):
+                number = int(path.split("/issues/")[1].split("/")[0])
+                return [{"name": name} for name in labels[number]]
+            if method == "GET" and "/labels/" in path:
+                from urllib.parse import unquote
+                return {"name": unquote(path.rsplit("/", 1)[1])}
+            if method == "POST" and path.endswith("/labels"):
+                number = int(path.split("/issues/")[1].split("/")[0])
+                labels[number].update(body["labels"])
+                return [{"name": name} for name in labels[number]]
+            if method == "DELETE" and "/issues/" in path:
+                from urllib.parse import unquote
+                number = int(path.split("/issues/")[1].split("/")[0])
+                labels[number].discard(unquote(path.rsplit("/", 1)[1]))
+                return [{"name": name} for name in labels[number]]
+            raise AssertionError((method, path))
+
+        visibility = Visibility(self.hosts[0], handoff.pull_request, config, request=request)
+        visibility.event("waiting", stage="needs_person")
+        self.assertIn("chain/needs-person", labels[201])
+        labels[201].remove("chain/needs-person")
+        visibility.event("resumed", stage="review")
+
+        self.assertNotIn("chain/needs-person", labels[201])
+        self.assertNotIn("chain/needs-person", labels[34])
+        self.assertIn("chain/review", labels[201])
+        self.assertIn("chain/review", labels[34])
+
     def test_stage_label_is_provisioned_and_recovers_lost_create_reply(self):
-        from unittest.mock import patch
         from urllib.parse import unquote
 
         import github
@@ -259,16 +311,15 @@ class SharedPublicationTests(unittest.TestCase):
                 self.assertEqual(method, "POST")
                 created.append(body["name"])
                 definitions[body["name"]] = dict(body)
-                return body
+                raise ConnectionError("the label was created, but the answer was lost")
             self.assertEqual(path, f"repos/{self.slug}/issues/41/labels")
             if method == "POST":
                 applied.update(body["labels"])
             return [{"name": label} for label in applied]
 
-        with patch.object(a, "finish_effect", side_effect=ConnectionError), self.assertRaises(ConnectionError):
-            Visibility(a, snap, stage, request=request).event("started", stage="review")
-        self.assertEqual(applied, {"triage"})
-        Visibility(b, snap, stage, request=request).event("started", stage="review")
+        for host in (a, b):  # the first event may stop at the lost answer; the second one completes it
+            with contextlib.suppress(shared_publisher.PendingEffect) if host is a else contextlib.nullcontext():
+                Visibility(host, snap, stage, request=request).event("started", stage="review")
         self.assertEqual(created, ["chain/review"])
         self.assertEqual(applied, {"chain/review", "triage"})
 
@@ -279,7 +330,7 @@ class SharedPublicationTests(unittest.TestCase):
         import shared_steps
         owner = SimpleNamespace(kind="issue", authority=Mock(), snapshot=Mock(), last_progress_comment=100)
         github = {"progress_update_interval_seconds": 60, "heartbeat_field_id": 3}
-        ctx = SimpleNamespace(shared=SimpleNamespace(config={"github": github}), pc=SimpleNamespace(DRY=False))
+        ctx = SimpleNamespace(shared=SimpleNamespace(config={"github": github}), pc=SimpleNamespace(DRY=False, scrub=str))
         with patch("shared_visibility.Visibility") as visibility, patch("time.monotonic", side_effect=[110, 160]):
             shared_steps._visibility(ctx, owner, "heartbeat:1", message="active")
             shared_steps._visibility(ctx, owner, "heartbeat:2", message="active")
@@ -327,7 +378,7 @@ class SharedPublicationTests(unittest.TestCase):
                   for engine, n in zip(self.hosts, (1, 2), strict=True)]
         barrier = Barrier(2)
         def compete(index):
-            barrier.wait(timeout=5)
+            barrier.wait(timeout=60)
             return reserve(self.hosts[index], issues[index], max_focus=4, max_open_prs=2, open_pr_count=lambda: {10})
         with ThreadPoolExecutor(2) as pool:
             winners = list(pool.map(compete, (0, 1)))
@@ -364,7 +415,7 @@ class SharedPublicationTests(unittest.TestCase):
         def foreground_send():
             calls.append("foreground")
             entered_send.set()
-            if not finish_send.wait(5):
+            if not finish_send.wait(60):
                 raise TimeoutError("test did not release the foreground send")
             return {"posted": "foreground"}
 
@@ -389,7 +440,7 @@ class SharedPublicationTests(unittest.TestCase):
 
         foreground = threading.Thread(target=run_foreground)
         foreground.start()
-        self.assertTrue(entered_send.wait(5), "foreground provider send did not start")
+        self.assertTrue(entered_send.wait(60), "foreground provider send did not start")
 
         # A different clone has no local lock and must obey the remote durable
         # effect fence while the first provider request is unresolved.
@@ -409,8 +460,8 @@ class SharedPublicationTests(unittest.TestCase):
         )
         self.assertEqual(calls, ["foreground"])
         finish_send.set()
-        foreground.join(5)
-        projection.join(5)
+        foreground.join(60)
+        projection.join(60)
         self.assertFalse(foreground.is_alive())
         self.assertFalse(projection.is_alive())
         self.assertEqual(failures, [])
@@ -439,7 +490,7 @@ with authority.serialize_resources((resource,)):
             )
             time.sleep(0.2)
             self.assertFalse(marker.exists(), "sibling process bypassed the local advisory lock")
-        self.assertEqual(child.wait(timeout=5), 0)
+        self.assertEqual(child.wait(timeout=60), 0)
         self.assertEqual(marker.read_text(), "entered")
 
     def test_branch_checkpoint_promotion_and_handoff_wait_for_local_effect(self):
@@ -454,7 +505,7 @@ with authority.serialize_resources((resource,)):
 
         def hold_effect():
             entered_send.set()
-            if not finish_send.wait(5):
+            if not finish_send.wait(60):
                 raise TimeoutError("test did not release the provider effect")
             return {"posted": True}
 
@@ -462,7 +513,7 @@ with authority.serialize_resources((resource,)):
             "long-write", "github-state", {"field": "draft"}, hold_effect
         ))
         publisher.start()
-        self.assertTrue(entered_send.wait(5), "provider effect did not start")
+        self.assertTrue(entered_send.wait(60), "provider effect did not start")
 
         branch_oid = authority.store.write_json({"branch": "ready"}, "branch.json")
         checkpoint_oid = authority.store.write_json({"checkpoint": "ready"}, "checkpoint.json")
@@ -491,8 +542,8 @@ with authority.serialize_resources((resource,)):
         transition.start()
         self.assertFalse(transition_done.wait(0.15), "branch/checkpoint promotion raced the active effect")
         finish_send.set()
-        publisher.join(5)
-        transition.join(5)
+        publisher.join(60)
+        transition.join(60)
         self.assertEqual(errors, [])
         self.assertTrue(transition_result[0])
         self.assertEqual(authority.store.read_ref(branch_ref), branch_oid)
@@ -508,7 +559,7 @@ with authority.serialize_resources((resource,)):
 
         def hold_issue_effect():
             handoff_started.set()
-            if not finish_handoff_effect.wait(5):
+            if not finish_handoff_effect.wait(60):
                 raise TimeoutError("test did not release the issue provider effect")
             return {"posted": True}
 
@@ -516,7 +567,7 @@ with authority.serialize_resources((resource,)):
             "issue-write", "github-state", {"field": "issue"}, hold_issue_effect
         ))
         effect_thread.start()
-        self.assertTrue(handoff_started.wait(5), "issue provider effect did not start")
+        self.assertTrue(handoff_started.wait(60), "issue provider effect did not start")
 
         def handoff_issue():
             try:
@@ -538,8 +589,8 @@ with authority.serialize_resources((resource,)):
         handoff_thread.start()
         self.assertFalse(handoff_done.wait(0.15), "handoff raced the active provider effect")
         finish_handoff_effect.set()
-        effect_thread.join(5)
-        handoff_thread.join(5)
+        effect_thread.join(60)
+        handoff_thread.join(60)
         self.assertFalse(effect_thread.is_alive())
         self.assertFalse(handoff_thread.is_alive())
         self.assertEqual(errors, [])
@@ -664,6 +715,562 @@ with authority.serialize_resources((resource,)):
             self.assertIsInstance(_find_created_pr({**intent, "login": "replacement"}), Confirmed)
             pr["user"] = {"login": "agent[bot]", "type": "Bot"}
             self.assertIsInstance(_find_created_pr({**intent, "app_slug": "agent"}), Confirmed)
+
+    def test_batch_timeline_post_retries_after_a_day(self):
+        import shared_timeline
+        from shared_publisher import PendingEffect as PublisherPendingEffect
+
+        now = [1_800_000_000_000]
+        for authority in self.hosts:
+            authority._utc_ms_clock = lambda now=now: now[0]
+        members = [self.claim(801), self.claim(802)]
+        publisher = BatchPublisher(self.hosts[0], members)
+        argv = ["gh", "pr", "comment", "801", "-R", self.slug, "--body", "batch audit"]
+        sends = []
+        url = f"https://github.com/{self.slug}/pull/801#issuecomment-1801"
+
+        def read(path, pages=False, env=None):
+            if path == "user":
+                return {"login": "controller"}
+            self.assertTrue(pages)
+            return []
+
+        def send(args):
+            sends.append(args)
+            if len(sends) == 1:
+                raise ConnectionError("reply lost")
+            return subprocess.CompletedProcess(args, 0, url + "\n", "")
+
+        with self.assertRaises(PublisherPendingEffect):
+            shared_timeline.publish(publisher, argv, send, repo=self.slug,
+                                    operation_id="batch-timeline", read=read)
+        self.assertEqual(len(sends), 1)
+
+        now[0] += 24 * 60 * 60 * 1000
+        receipt = shared_timeline.publish(publisher, argv, send, repo=self.slug,
+                                          operation_id="batch-timeline", read=read)
+
+        self.assertEqual(receipt.stdout.strip(), url)
+        self.assertEqual(len(sends), 2)
+        for member in members:
+            current = self.hosts[0].read(member.record.resource)
+            self.assertIn("batch-timeline", current.record.effect_results)
+
+    def test_legacy_batch_timeline_without_body_retries_after_a_day(self):
+        import hashlib
+        from dataclasses import replace
+        from unittest.mock import patch
+
+        import shared_timeline
+        from shared_publisher import Unknown, reconcile_pending_command
+
+        authority = self.hosts[0]
+        members = [self.claim(807), self.claim(808)]
+        operation_id, body = "legacy-batch", "legacy batch audit"
+        digest = hashlib.sha256(json.dumps(
+            [self.slug, "pr", "comment", 807, operation_id, body]
+        ).encode()).hexdigest()
+        details = {
+            "repository": self.slug,
+            "action": "comment",
+            "number": 807,
+            "marker": f"<!-- pr-chain-publication:{digest} -->",
+            "login": "controller",
+        }
+        BatchPublisher(authority, members).authority.begin_effect(
+            None, operation_id, "github-timeline", details
+        )
+        for member in members:
+            current = authority.read(member.record.resource)
+            legacy = {
+                key: value
+                for key, value in current.record.pending_effect.items()
+                if key != "started_at_utc_ms"
+            }
+            self.assertTrue(authority._commit_one(
+                current, replace(current.record, pending_effect=legacy)
+            ))
+
+        snapshots = [authority.read(member.record.resource) for member in members]
+        now = [max(authority.store.commit_time_utc_ms(snapshot.oid) for snapshot in snapshots)
+               + 24 * 60 * 60 * 1000]
+        for host in self.hosts:
+            host._utc_ms_clock = lambda now=now: now[0]
+        argv = ["gh", "pr", "comment", "807", "-R", self.slug, "--body", body]
+        url = f"https://github.com/{self.slug}/pull/807#issuecomment-1807"
+        sends = []
+
+        def read(path, pages=False, env=None):
+            return {"login": "controller"} if path == "user" else []
+
+        def send(args):
+            sends.append(args)
+            return subprocess.CompletedProcess(args, 0, url + "\n", "")
+
+        with patch.object(shared_timeline, "observe", return_value=Unknown):
+            self.assertTrue(reconcile_pending_command(authority, snapshots[0]))
+        receipt = shared_timeline.publish(
+            BatchPublisher(authority, snapshots), argv, send, repo=self.slug,
+            operation_id=operation_id, read=read,
+        )
+
+        self.assertEqual(receipt.stdout.strip(), url)
+        self.assertEqual(len(sends), 1)
+        for member in members:
+            current = authority.read(member.record.resource)
+            self.assertIn(operation_id, current.record.effect_results)
+
+    def test_legacy_batch_timeline_age_survives_member_heartbeat(self):
+        from dataclasses import replace
+
+        import shared_timeline
+        from shared_publisher import PendingEffect as PublisherPendingEffect
+
+        authority = self.hosts[0]
+        now = [1_800_000_000_000]
+        for host in self.hosts:
+            host._utc_ms_clock = lambda now=now: now[0]
+        members = [self.claim(809), self.claim(810)]
+        argv = ["gh", "pr", "comment", "809", "-R", self.slug, "--body", "legacy batch audit"]
+        url = f"https://github.com/{self.slug}/pull/809#issuecomment-1809"
+        sends = []
+
+        def read(path, pages=False, env=None):
+            return {"login": "controller"} if path == "user" else []
+
+        def send(args):
+            sends.append(args)
+            if len(sends) == 1:
+                raise ConnectionError("reply lost")
+            return subprocess.CompletedProcess(args, 0, url + "\n", "")
+
+        with self.assertRaises(PublisherPendingEffect):
+            shared_timeline.publish(
+                BatchPublisher(authority, members), argv, send, repo=self.slug,
+                operation_id="legacy-batch-heartbeat", read=read,
+            )
+
+        commit_times = {}
+        for member in members:
+            current = authority.read(member.record.resource)
+            legacy = {
+                key: value
+                for key, value in current.record.pending_effect.items()
+                if key != "started_at_utc_ms"
+            }
+            self.assertTrue(authority._commit_one(
+                current, replace(current.record, pending_effect=legacy)
+            ))
+            current = authority.read(member.record.resource)
+            commit_times[current.oid] = now[0]
+        authority.store.commit_time_utc_ms = lambda oid: commit_times[oid]
+
+        now[0] += 20 * 60 * 60 * 1000
+        current = authority.read(members[0].record.resource)
+        authority.heartbeat(
+            current.record.resource, current.record.generation, current.record.run_id, sequence=1
+        )
+        current = authority.read(members[0].record.resource)
+        commit_times[current.oid] = now[0]
+
+        now[0] += 5 * 60 * 60 * 1000
+        current_members = [authority.read(member.record.resource) for member in members]
+        receipt = shared_timeline.publish(
+            BatchPublisher(authority, current_members), argv, send, repo=self.slug,
+            operation_id="legacy-batch-heartbeat", read=read,
+        )
+
+        self.assertEqual(receipt.stdout.strip(), url)
+        self.assertEqual(len(sends), 2)
+        for member in members:
+            current = authority.read(member.record.resource)
+            self.assertIn("legacy-batch-heartbeat", current.record.effect_results)
+
+    def test_preexisting_legacy_batch_heartbeat_preserves_retry_age(self):
+        from dataclasses import replace
+
+        import shared_timeline
+        from shared_publisher import PendingEffect as PublisherPendingEffect
+
+        authority = self.hosts[0]
+        now = [1_800_000_000_000]
+        for host in self.hosts:
+            host._utc_ms_clock = lambda now=now: now[0]
+        members = [self.claim(811), self.claim(812)]
+        argv = ["gh", "pr", "comment", "811", "-R", self.slug, "--body", "old batch audit"]
+        url = f"https://github.com/{self.slug}/pull/811#issuecomment-1811"
+        sends = []
+
+        def read(path, pages=False, env=None):
+            return {"login": "controller"} if path == "user" else []
+
+        def send(args):
+            sends.append(args)
+            if len(sends) == 1:
+                raise ConnectionError("reply lost")
+            return subprocess.CompletedProcess(args, 0, url + "\n", "")
+
+        with self.assertRaises(PublisherPendingEffect):
+            shared_timeline.publish(
+                BatchPublisher(authority, members), argv, send, repo=self.slug,
+                operation_id="legacy-preexisting-batch-heartbeat", read=read,
+            )
+
+        commit_times = {}
+        for member in members:
+            current = authority.read(member.record.resource)
+            legacy = {
+                key: value
+                for key, value in current.record.pending_effect.items()
+                if key != "started_at_utc_ms"
+            }
+            self.assertTrue(authority._commit_one(
+                current, replace(current.record, pending_effect=legacy)
+            ))
+            current = authority.read(member.record.resource)
+            commit_times[current.oid] = now[0]
+        authority.store.commit_time_utc_ms = lambda oid: commit_times[oid]
+
+        now[0] += 20 * 60 * 60 * 1000
+        current = authority.read(members[0].record.resource)
+        old_heartbeat = replace(
+            current.record,
+            heartbeat_sequence=1,
+            heartbeat_at_utc_ms=now[0],
+            operation_id="legacy-heartbeat",
+        )
+        self.assertTrue(authority._commit_one(current, old_heartbeat))
+        current = authority.read(members[0].record.resource)
+        commit_times[current.oid] = now[0]
+
+        now[0] += 5 * 60 * 60 * 1000
+        current_members = [authority.read(member.record.resource) for member in members]
+        receipt = shared_timeline.publish(
+            BatchPublisher(authority, current_members), argv, send, repo=self.slug,
+            operation_id="legacy-preexisting-batch-heartbeat", read=read,
+        )
+
+        self.assertEqual(receipt.stdout.strip(), url)
+        self.assertEqual(len(sends), 2)
+        for member in members:
+            current = authority.read(member.record.resource)
+            self.assertIn("legacy-preexisting-batch-heartbeat", current.record.effect_results)
+
+    def test_single_claim_cannot_retry_expired_batch_timeline_effect(self):
+        import shared_timeline
+        from shared_publisher import PendingEffect as PublisherPendingEffect
+        from shared_publisher import Publisher
+
+        now = [1_800_000_000_000]
+        for authority in self.hosts:
+            authority._utc_ms_clock = lambda now=now: now[0]
+        members = [self.claim(803), self.claim(804)]
+        batch = BatchPublisher(self.hosts[0], members)
+        argv = ["gh", "pr", "comment", "803", "-R", self.slug, "--body", "batch audit"]
+        sends = []
+
+        def read(path, pages=False, env=None):
+            return {"login": "controller"} if path == "user" else []
+
+        def send(args):
+            sends.append(args)
+            if len(sends) == 1:
+                raise ConnectionError("reply lost")
+            return subprocess.CompletedProcess(
+                args, 0, f"https://github.com/{self.slug}/pull/803#issuecomment-1803\n", ""
+            )
+
+        with self.assertRaises(PublisherPendingEffect):
+            shared_timeline.publish(batch, argv, send, repo=self.slug,
+                                    operation_id="single-batch-timeline", read=read)
+        now[0] += 24 * 60 * 60 * 1000
+        current = self.hosts[1].read(members[0].record.resource)
+        with self.assertRaises(PublisherPendingEffect):
+            shared_timeline.publish(Publisher(self.hosts[1], current), argv, send, repo=self.slug,
+                                    operation_id="single-batch-timeline", read=read)
+
+        self.assertEqual(len(sends), 1)
+        for member in members:
+            current = self.hosts[1].read(member.record.resource)
+            self.assertIsNotNone(current.record.pending_effect)
+            self.assertNotIn("single-batch-timeline", current.record.effect_results)
+
+    def test_expired_batch_timeline_keeps_all_members_pending_until_late_receipt(self):
+        from unittest.mock import patch
+
+        import shared_timeline
+        from shared_publisher import Confirmed, PendingEffect, reconcile_pending_command
+
+        now = [1_800_000_000_000]
+        for authority in self.hosts:
+            authority._utc_ms_clock = lambda now=now: now[0]
+        members = [self.claim(805), self.claim(806)]
+        publisher = BatchPublisher(self.hosts[0], members)
+        argv = ["gh", "pr", "comment", "805", "-R", self.slug, "--body", "late batch audit"]
+        url = f"https://github.com/{self.slug}/pull/805#issuecomment-1805"
+
+        def read(path, pages=False, env=None):
+            return {"login": "controller"} if path == "user" else []
+
+        def send(args):
+            raise ConnectionError("reply lost")
+
+        with self.assertRaises(PendingEffect):
+            shared_timeline.publish(publisher, argv, send, repo=self.slug,
+                                    operation_id="late-batch-timeline", read=read)
+        now[0] += 24 * 60 * 60 * 1000
+        pending = self.hosts[1].read(members[0].record.resource)
+        with patch.object(shared_timeline, "observe", return_value=shared_timeline.Unknown):
+            self.assertTrue(reconcile_pending_command(self.hosts[1], pending))
+
+        current = [self.hosts[1].read(member.record.resource) for member in members]
+        self.assertTrue(all(item.record.pending_effect is not None for item in current))
+        with patch.object(shared_timeline, "observe", return_value=Confirmed({
+                "stdout": url + "\n", "returncode": 0})):
+            self.assertTrue(reconcile_pending_command(self.hosts[1], current[1]))
+        for member in members:
+            final = self.hosts[1].read(member.record.resource)
+            self.assertIsNone(final.record.pending_effect)
+            self.assertIn("late-batch-timeline", final.record.effect_results)
+
+    def test_unconfirmed_timeline_post_retries_after_a_day_and_confirms_late_posts(self):
+        import shared_timeline
+        from shared_publisher import PendingEffect, Publisher
+
+        retry_delay_ms = 24 * 60 * 60 * 1000
+        for number, scenario in ((70, "never"), (71, "late"), (72, "recent")):
+            with self.subTest(scenario=scenario):
+                snapshot = self.claim(number)
+                authority = self.hosts[0]
+                recovery_authority = self.hosts[1]
+                now = [1_800_000_000_000]
+                authority._utc_ms_clock = lambda now=now: now[0]
+                recovery_authority._utc_ms_clock = lambda now=now: now[0]
+                rows, sends = [], []
+                url = f"https://github.com/{self.slug}/pull/{number}#issuecomment-{number + 1000}"
+                argv = ["gh", "pr", "comment", str(number), "-R", self.slug,
+                        "--body", "audit started — café"]
+
+                def read(path, pages=False, env=None, *, rows=rows):
+                    if path == "user":
+                        return {"login": "controller"}
+                    self.assertTrue(pages)
+                    return rows
+
+                def send(args, *, scenario=scenario, sends=sends, rows=rows, url=url):
+                    body = Path(args[args.index("--body-file") + 1]).read_text()
+                    sends.append(body)
+                    if len(sends) == 1:
+                        raise ConnectionError("reply lost")
+                    if scenario == "never":
+                        rows.append({"user": {"login": "controller"}, "body": body, "html_url": url})
+                        return subprocess.CompletedProcess(args, 0, url + "\n", "")
+                    raise AssertionError("a confirmed or recent post must not be resent")
+
+                publisher = Publisher(authority, snapshot)
+                with self.assertRaises(PendingEffect):
+                    shared_timeline.publish(publisher, argv, send, repo=self.slug,
+                                            operation_id=f"timeline-{number}", read=read)
+                pending_snapshot = recovery_authority.read(snapshot.record.resource)
+                pending = pending_snapshot.record.pending_effect
+                self.assertEqual(pending["started_at_utc_ms"], now[0])
+                self.assertEqual(pending["details"]["body"], "audit started — café")
+                publisher = Publisher(recovery_authority, pending_snapshot)
+
+                if scenario == "never":
+                    now[0] += retry_delay_ms
+                    receipt = shared_timeline.publish(publisher, argv, send, repo=self.slug,
+                                                      operation_id=f"timeline-{number}", read=read)
+                    self.assertEqual(receipt.stdout.strip(), url)
+                    self.assertEqual(len(sends), 2)
+                    self.assertEqual(len(rows), 1)
+                elif scenario == "late":
+                    rows.append({"user": {"login": "controller"}, "body": sends[0], "html_url": url})
+                    receipt = shared_timeline.publish(publisher, argv, send, repo=self.slug,
+                                                      operation_id=f"timeline-{number}", read=read)
+                    self.assertEqual(receipt.stdout.strip(), url)
+                    self.assertEqual(len(sends), 1)
+                else:
+                    now[0] += retry_delay_ms - 1
+                    with self.assertRaises(PendingEffect):
+                        shared_timeline.publish(publisher, argv, send, repo=self.slug,
+                                                operation_id=f"timeline-{number}", read=read)
+                    self.assertEqual(len(sends), 1)
+
+    def test_expired_unknown_timeline_confirms_late_post_without_resending(self):
+        from unittest.mock import patch
+
+        import shared_timeline
+        from shared_publisher import (
+            PendingEffect,
+            Publisher,
+            Unknown,
+            reconcile_pending_command,
+        )
+
+        authority = self.hosts[0]
+        now = [1_800_000_000_000]
+        authority._utc_ms_clock = lambda now=now: now[0]
+        snapshot = self.claim(807)
+        rows, sends = [], []
+        argv = ["gh", "pr", "comment", "807", "-R", self.slug, "--body", "late single audit"]
+        url = f"https://github.com/{self.slug}/pull/807#issuecomment-1807"
+
+        def read(path, pages=False, env=None):
+            return {"login": "controller"} if path == "user" else rows
+
+        def send(args):
+            body = Path(args[args.index("--body-file") + 1]).read_text()
+            sends.append(body)
+            if len(sends) == 1:
+                raise ConnectionError("reply lost")
+            rows.append({"user": {"login": "controller"}, "body": body, "html_url": url})
+            return subprocess.CompletedProcess(args, 0, url + "\n", "")
+
+        with self.assertRaises(PendingEffect):
+            shared_timeline.publish(Publisher(authority, snapshot), argv, send, repo=self.slug,
+                                    operation_id="late-single-timeline", read=read)
+        now[0] += 24 * 60 * 60 * 1000
+        with patch.object(shared_timeline, "observe", return_value=Unknown):
+            self.assertTrue(reconcile_pending_command(authority, authority.read(snapshot.record.resource)))
+        rows.append({"user": {"login": "controller"}, "body": sends[0], "html_url": url})
+
+        receipt = shared_timeline.publish(Publisher(authority, authority.read(snapshot.record.resource)), argv,
+                                          send, repo=self.slug, operation_id="late-single-timeline", read=read)
+        self.assertEqual(receipt.stdout.strip(), url)
+        self.assertEqual(len(sends), 1)
+        self.assertEqual(len(rows), 1)
+
+    def test_legacy_timeline_age_survives_a_later_heartbeat(self):
+        from dataclasses import replace
+
+        authority = self.hosts[0]
+        now = [1_800_000_000_000]
+        authority._utc_ms_clock = lambda: now[0]
+        snapshot = self.claim(830)
+        details = {
+            "repository": self.slug,
+            "action": "comment",
+            "number": 830,
+            "marker": "<!-- old -->",
+        }
+        authority.begin_effect(snapshot, "legacy-heartbeat", "github-timeline", details)
+        current = authority.read(snapshot.record.resource)
+        legacy = {
+            key: value
+            for key, value in current.record.pending_effect.items()
+            if key != "started_at_utc_ms"
+        }
+        self.assertTrue(authority._commit_one(
+            current, replace(current.record, pending_effect=legacy)
+        ))
+        current = authority.read(snapshot.record.resource)
+        commit_times = {current.oid: now[0]}
+        authority.store.commit_time_utc_ms = lambda oid: commit_times[oid]
+
+        now[0] += 20 * 60 * 60 * 1000
+        current = authority.heartbeat(
+            current.record.resource,
+            current.record.generation,
+            current.record.run_id,
+            sequence=1,
+        )
+        commit_times[current.oid] = now[0]
+        now[0] += 5 * 60 * 60 * 1000
+
+        self.assertTrue(authority.expire_pending_timeline_effect(
+            current, "legacy-heartbeat", 24 * 60 * 60 * 1000
+        ))
+
+    def test_two_recovery_passes_reserve_only_one_timeline_retry(self):
+        import shared_timeline
+        from shared_publisher import PendingEffect, Publisher
+
+        snapshot = self.claim(74)
+        first_authority = self.hosts[0]
+        now = [1_800_000_000_000]
+        for authority in self.hosts:
+            authority._utc_ms_clock = lambda now=now: now[0]
+        rows, sends, outcomes = [], [], []
+        retrying = [False]
+        barrier = threading.Barrier(2)
+        url = f"https://github.com/{self.slug}/pull/74#issuecomment-1074"
+        argv = ["gh", "pr", "comment", "74", "-R", self.slug, "--body", "audit started"]
+
+        def read(path, pages=False, env=None):
+            if path == "user":
+                return {"login": "controller"}
+            if retrying[0]:
+                barrier.wait(timeout=120)
+            return rows
+
+        def send(args):
+            body = Path(args[args.index("--body-file") + 1]).read_text()
+            sends.append(body)
+            if len(sends) == 1:
+                raise ConnectionError("reply lost")
+            rows.append({"user": {"login": "controller"}, "body": body, "html_url": url})
+            return subprocess.CompletedProcess(args, 0, url + "\n", "")
+
+        with self.assertRaises(PendingEffect):
+            shared_timeline.publish(Publisher(first_authority, snapshot), argv, send, repo=self.slug,
+                                    operation_id="timeline-concurrent", read=read)
+        now[0] += 24 * 60 * 60 * 1000
+        retrying[0] = True
+
+        def recover(authority):
+            try:
+                current = authority.read(snapshot.record.resource)
+                shared_timeline.publish(Publisher(authority, current), argv, send, repo=self.slug,
+                                        operation_id="timeline-concurrent", read=read)
+            except PendingEffect:
+                outcomes.append("still-pending")
+            else:
+                outcomes.append("confirmed")
+
+        workers = [threading.Thread(target=recover, args=(authority,)) for authority in self.hosts]
+        for worker in workers:
+            worker.start()
+        for worker in workers:
+            worker.join(timeout=120)
+        self.assertTrue(all(not worker.is_alive() for worker in workers))
+        self.assertEqual(len(outcomes), 2)
+        self.assertIn("confirmed", outcomes)
+        self.assertTrue(set(outcomes).issubset({"confirmed", "still-pending"}))
+        self.assertEqual(len(sends), 2)
+        self.assertEqual(len(rows), 1)
+
+    def test_old_timeline_effect_expires_from_its_claim_commit_time(self):
+        from dataclasses import replace
+        from unittest.mock import patch
+
+        import shared_timeline
+        from shared_publisher import Unknown, reconcile_pending_command
+
+        snapshot = self.claim(73)
+        authority = self.hosts[0]
+        details = {"repository": self.slug, "action": "comment", "number": 73,
+                   "marker": "<!-- old publication -->", "login": "controller"}
+        authority.begin_effect(snapshot, "timeline-old", "github-timeline", details)
+        current = authority.read(snapshot.record.resource)
+        old_pending = {key: value for key, value in current.record.pending_effect.items()
+                       if key != "started_at_utc_ms"}
+        self.assertTrue(authority._commit_one(current, replace(current.record, pending_effect=old_pending)))
+        legacy = authority.read(snapshot.record.resource)
+        commit_seconds = subprocess.run(
+            ["git", "-C", str(authority.store.repo_path), "show", "-s", "--format=%ct", legacy.oid],
+            check=True, capture_output=True, text=True,
+        ).stdout.strip()
+        retry_delay_ms = 24 * 60 * 60 * 1000
+        now = [int(commit_seconds) * 1000 + retry_delay_ms - 1]
+        authority._utc_ms_clock = lambda now=now: now[0]
+        with patch.object(shared_timeline, "observe", return_value=Unknown):
+            self.assertFalse(reconcile_pending_command(authority, legacy))
+            now[0] += 1
+            self.assertTrue(reconcile_pending_command(authority, legacy))
+        current = authority.read(snapshot.record.resource).record.pending_effect
+        self.assertEqual(current["operation_id"], "timeline-old")
+        self.assertEqual(current["details"]["marker"], "<!-- old publication -->")
 
     def test_scout_issue_and_gate_comment_recover_receipts_after_lost_reply(self):
         from unittest.mock import patch

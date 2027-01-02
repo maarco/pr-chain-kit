@@ -1,8 +1,6 @@
 # pr-chain engine: the chain runs flow.json
 
-With `PR_CHAIN_ENGINE=flow`, the code loads flow.json and runs one PR's chain the way the JSON says: editing flow.json
-then changes the chain without a Python change. Without that variable, a PR's chain runs the hand-written body of
-`run_chain()` in `bin/pr-chain`, which takes its limits from flow.json but not its routing.
+The engine runs one PR's chain the way `flow.json` says: editing it changes the chain without a Python change.
 
 ## What lives where
 
@@ -52,22 +50,3 @@ not count: put the bound on the node so the graph proves it.
 3. Every node entered and every outcome is a ledger row: `{"stage": "step", "node", "outcome"}`.
 4. Global guard: more than `limits.max_steps` nodes in one run ends it as ERROR (no loop can run forever, whatever the JSON says).
 5. The engine holds no chain logic. Everything that decides a route is a step returning an outcome.
-
-## Proof before the switch
-
-1. tests/test_scenarios.py (374 checks), test_ui_loop.py, test_drift.py: unchanged tests, green on the engine.
-2. tests/test_flow.py: every `do` exists, every outcome a step can return has an edge (steps declare their outcomes),
-   every node reachable, no edge to nowhere.
-3. `pr-chain run <pr> --dry-run` on a real open PR walks the graph and prints each node.
-4. One real PR end to end on the engine, ledger read back.
-5. Then `run_chain()` becomes one call into the engine, and the old body is deleted.
-
-## Work plan
-
-| Step | Files | Done when |
-|---|---|---|
-| 1. format + node graph | flow.json, ENGINE.md | every branch of run_chain has a node |
-| 2. engine loop | chain/chain_engine.py | unit checks: counters, on_limit, missing edge, max_steps, STOP |
-| 3. step functions | chain/chain_steps.py | one function per `do`, each a slice of today's run_chain |
-| 4. parity | tests (unchanged) | all green with run_chain pointed at the engine |
-| 5. live | bin/pr-chain | dry run, one real PR, then the switch |

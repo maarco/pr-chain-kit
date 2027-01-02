@@ -53,6 +53,7 @@ assert calls == ["primary", "backup"], calls
 assert result["rc"] == 0 and result["provider"] == "backup", result
 
 calls.clear()
+pc.MODEL_LIMITS.write_text("{}")
 
 
 def ordinary_failure(role, model, brief, cwd, outdir, pr, _home):
@@ -68,6 +69,7 @@ assert calls == ["primary"], calls
 assert result["rc"] == 1
 
 calls.clear()
+pc.MODEL_LIMITS.write_text("{}")
 
 
 def http_429(role, model, brief, cwd, outdir, pr, _home):
@@ -82,4 +84,84 @@ pc._run_agent = http_429
 result = pc.run_agent("review", pc.resolve_cmd("cmd:primary"), "brief", TMP, TMP / "http-429-run", 19)
 assert calls == ["primary", "backup"], calls
 assert result["rc"] == 0 and result["provider"] == "backup", result
+
+# A fallback with an active pause must not start when the primary quota opens the fallback path.
+next_check = pc.limit_now() + 600
+pc.MODEL_LIMITS.write_text("{}")
+pc.MODEL_LIMITS.write_text(json.dumps({"backup": {"since": next_check - 600, "next_check": next_check}}))
+calls.clear()
+
+
+def paused_fallback(role, model, brief, cwd, outdir, pr, _home):
+    selected = getattr(model, "name", "")
+    calls.append(selected)
+    outdir.mkdir(parents=True, exist_ok=True)
+    (outdir / "err.txt").write_text("You've hit your usage limit.\n" if selected == "primary" else "")
+    return {"rc": 1 if selected == "primary" else 0}
+
+
+pc._run_agent = paused_fallback
+try:
+    pc.run_agent("review", pc.resolve_cmd("cmd:primary"), "brief", TMP, TMP / "paused-fallback-run", 20)
+except pc.ModelLimit:
+    pass
+else:
+    raise AssertionError("paused fallback command must not start")
+assert calls == ["primary"], calls
+
+# A successful fallback must not make later stages retry the quota-limited primary command.
+pc.MODEL_LIMITS.write_text("{}")
+calls.clear()
+
+
+def quota_then_fallback(role, model, brief, cwd, outdir, pr, _home):
+    selected = getattr(model, "name", "")
+    calls.append(selected)
+    outdir.mkdir(parents=True, exist_ok=True)
+    (outdir / "err.txt").write_text("You've hit your usage limit.\n" if selected == "primary" else "")
+    return {"rc": 1 if selected == "primary" else 0}
+
+
+pc._run_agent = quota_then_fallback
+result = pc.run_agent("review", pc.resolve_cmd("cmd:primary"), "brief", TMP, TMP / "quota-fallback-first", 21)
+assert result["rc"] == 0, result
+result = pc.run_agent("fix", pc.resolve_cmd("cmd:primary"), "brief", TMP, TMP / "quota-fallback-next", 21)
+assert result["rc"] == 0 and result["provider"] == "backup", result
+assert calls == ["primary", "backup", "backup"], calls  # do not retry the paused primary; use its healthy fallback
+
+# A paused first backup cannot hide a later healthy backup, whether the primary just failed or was already paused.
+pc.PROVIDERS_FILE.write_text(json.dumps({
+    "primary": {"command": "cmd:primary", "fallbacks": ["paused", "healthy"]},
+    "paused": {"command": "cmd:paused", "fallbacks": []},
+    "healthy": {"command": "cmd:healthy", "fallbacks": []},
+}))
+models["commands"].update({name: f"fake-{name} <brief.md>" for name in ("paused", "healthy")})
+pc.COMMANDS_FILE.write_text(json.dumps(models))
+now = pc.limit_now()
+pc.MODEL_LIMITS.write_text(json.dumps({"paused": {"since": now - 60, "next_check": now + 600}}))
+calls.clear()
+
+
+def quota_with_paused_first_backup(role, model, brief, cwd, outdir, pr, _home):
+    selected = getattr(model, "name", "")
+    calls.append(selected)
+    outdir.mkdir(parents=True, exist_ok=True)
+    (outdir / "err.txt").write_text("You've hit your usage limit.\n" if selected == "primary" else "")
+    return {"rc": 1 if selected == "primary" else 0}
+
+
+pc._run_agent = quota_with_paused_first_backup
+result = pc.run_agent("review", pc.resolve_cmd("cmd:primary"), "brief", TMP, TMP / "healthy-later-backup", 22)
+assert result["rc"] == 0 and result["provider"] == "healthy", result
+assert calls == ["primary", "healthy"], calls
+
+now = pc.limit_now()
+pc.MODEL_LIMITS.write_text(json.dumps({
+    "primary": {"since": now - 600, "next_check": now + 600},
+    "paused": {"since": now - 60, "next_check": now + 600},
+}))
+calls.clear()
+result = pc.run_agent("review", pc.resolve_cmd("cmd:primary"), "brief", TMP, TMP / "healthy-later-start", 23)
+assert result["rc"] == 0 and result["provider"] == "healthy", result
+assert calls == ["healthy"], calls
 print("PASS")

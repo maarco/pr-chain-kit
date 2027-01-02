@@ -46,7 +46,7 @@ def _parse_checks(raw: str) -> tuple[str, ...]:
     if raw.startswith("json:"):
         try:
             parsed = json.loads(raw[5:])
-        except json.JSONDecodeError:
+        except ValueError:
             parsed = None
         if isinstance(parsed, list) and all(isinstance(check, str) for check in parsed):
             return tuple(parsed)
@@ -63,6 +63,7 @@ PYTHON = _path("KIT_PYTHON", CHECKOUT / ".venv/bin/python")
 MERGER = _env("KIT_MERGER", "merger-account")
 _checks = _env("KIT_CHECKS", "ci/tests,ci/standards-check,ci/security-scan")
 CHECKS = _parse_checks(_checks)
+MERGE_BOT_WAIT = float(_env("KIT_MERGE_BOT_WAIT", "0"))  # seconds a landing leaves to a merge bot; 0: there is none
 HUB_ME = tuple(n.strip() for n in _env("KIT_HUB_ME", AGENT).split(",") if n.strip())
 COORDINATOR = _env("KIT_COORDINATOR", "koordinator")
 
@@ -74,11 +75,12 @@ RED_RESULTS = ("FAILURE", "ERROR", "TIMED_OUT", "CANCELLED", "ACTION_REQUIRED", 
 
 def configure(cfg) -> None:
     """Replace every setting from a chain config.Cfg (its slug, checkout, work, train, python, merger, checks, agent)."""
-    global AGENT, REPO, OWNER, NAME, CHECKOUT, WORK, TRAIN, PYTHON, MERGER, CHECKS, HUB_ME
+    global AGENT, REPO, OWNER, NAME, CHECKOUT, WORK, TRAIN, PYTHON, MERGER, CHECKS, MERGE_BOT_WAIT, HUB_ME
     AGENT = cfg.agent
     REPO, OWNER, NAME = cfg.slug, cfg.owner, cfg.name
     CHECKOUT, WORK, TRAIN, PYTHON = cfg.checkout, cfg.work, cfg.train, cfg.python
     MERGER, CHECKS = cfg.merger, tuple(cfg.checks)
+    MERGE_BOT_WAIT = cfg.merge_bot_wait_seconds
     HUB_ME = (AGENT,)
 
 

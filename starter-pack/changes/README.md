@@ -4,6 +4,8 @@ A PR that changes what users see adds one file here. It does not edit `CHANGELOG
 
     changes/<issue>.<section>.md
 
+Entry files must be regular files; `check` and `build` reject symlinks.
+
 - `<issue>` is the number of the GitHub issue the PR fixes, or a short slug when there is none. A second entry
   for the same issue adds `-2`, `-3` and so on: `835-2.fixed.md`.
 - `<section>` is one of `added`, `changed`, `deprecated`, `removed`, `fixed` or `security`, the
@@ -23,4 +25,4 @@ anywhere else and checks every file here (`python scripts/changelog.py check`).
 
 The release PR runs `python scripts/changelog.py build`. It puts each entry first under its heading in
 `## [Unreleased]` of each configured copy, with one heading per section and the newest issue on top. It keeps the configured copies byte-identical and deletes the entry files. The release then moves `[Unreleased]` into the version
-heading as before (`docs/release-process.md`).
+heading as before.

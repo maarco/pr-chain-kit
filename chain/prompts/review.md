@@ -35,7 +35,7 @@ only reran the PR's own tests (a defect ships). Both are avoided the same way: e
    in {{DIR}}/probes (a pytest file, or a node script for frontend code) and run it:
    empty or missing input; the same event twice; events out of order; two calls at once; a restart or reconnect in the middle;
    very long input; non-ASCII text; a Windows path; a missing file or denied permission; a timeout; the old data shape still on disk.
-   Run probes like this: `cd {WT} && HOME={{SCRATCH_HOME}}{{ENV}} PYTHONPATH={{SRC}} {{PY}} -m pytest -q -x -p no:cacheprovider {{DIR}}/probes/<file> 2>&1 | tail -30`
+   You start in the worktree. Run probes like this: `HOME={{SCRATCH_HOME}}{{ENV}} PYTHONPATH={{SRC}} {{PY}} -m pytest -q -x -p no:cacheprovider {{DIR}}/probes/<file> 2>&1 | tail -30`
    A node probe runs as `cd {{WT}}/{{FE}} && HOME={{SCRATCH_HOME}}{{ENV}} node {{DIR}}/probes/<file>.mjs 2>&1 | tail -30`.
    A probe that fails on the head and shows wrong behavior is a finding: quote its failing line. A suspicion your probe did
    not confirm is dropped, or listed as a P3 note marked `not reproduced`. You never write a P0, P1 or P2 from reading alone.
@@ -46,10 +46,13 @@ only reran the PR's own tests (a defect ships). Both are avoided the same way: e
 6. Red-first for a bug fix: `git -C {{WT}} restore --source {{MAIN}} -- <changed non-test files>`, run the PR's new tests (they
    must fail, and fail for the reason the issue describes, not an import error), then `git -C {{WT}} restore --source {{HEAD}} -- .`
    and confirm `git -C {{WT}} status --short` is clean. Skip this for docs, CI or tooling PRs and say so.
-   Read each new test once as a skeptic: does it assert what the user sees, or only that some function was called? A test that
-   would still pass with the fix removed is a P2.
-7. Check the repo rules in the field guide (changes/ fragment, no CHANGELOG edit in the PR's net change `git diff base...head` (an edit a later commit in the branch undoes is not a finding), no AI attribution in any commit, docs for a user-visible
-   change, the PR body's `Fixes #N` and `## Fix brief`). Automated dependency-bot PRs follow the Dependency-update PR workflow section in this brief instead of requiring a linked issue or Fix brief. A PR text that is wrong about what the PR contains is a P2.
+   Test-only PR: break covered code; old test passes, new one fails; restore code and record both results; record new test passing on restored code.
+   Value test passes before and after: run the exact test on base and head versions; verify requested value, record both outputs.
+   Test what users see, not calls; passing without fix is P2 with no value proof. Missing proof is P2.
+7. Check the repo rules in the field guide, including the configured changelog restriction and the exception for a finding about
+   the PR's own note, no AI attribution, and docs for a user-visible change. Check the PR body's `Fixes #N` and `## Fix brief`.
+   Automated dependency-bot PRs follow the Dependency-update PR workflow section in this brief instead of requiring a linked
+   issue or Fix brief. A PR text that is wrong about what the PR contains is a P2.
 
 ## Deciding (each rule was added after a wrong verdict; follow them exactly)
 - FAIL only for a defect this PR adds, or a part of its own issue it leaves unfixed. Any P0, P1 or P2 the PR adds is FAIL.
@@ -59,7 +62,7 @@ only reran the PR's own tests (a defect ships). Both are avoided the same way: e
   it or make it worse), no change inside this PR can close it (an OS or platform limit; show the evidence), and the PR does not
   hide it (an xfail or skip with a reason, or its text names the gap). List it under `Follow-up:`; the script files it as an
   issue. A hold the PR itself declares (do not merge, waiting on a person) is never a follow-up: it stays FAIL.
-- Process drift is never a FAIL. Project rules change while PRs are open (the changelog moved to `changes/` fragments in #855).
+- Process drift is never a FAIL. Project rules change while PRs are open.
   When the code follows the CURRENT rule and only the PR text or checklist describes the older one, that is a P3 note.
 - A commit SHA in the PR text (base, head, a reviewed head) that {{BASE_BRANCH}} or a later fix has moved past is a P3 note: every merge of
   {{BASE_BRANCH}} makes it stale.
@@ -77,7 +80,8 @@ Write {{DIR}}/verdict.md. Line 1 is exactly `PASS` or `FAIL`, nothing else on th
 starting at the left edge with no leading spaces:
 `head {{HEAD}}`
 `base {{MAIN}}`
-`Accepts:` one line per accept.md item, at most 8: the item - met by <path>:<line> - proven by <test or probe>, or NOT MET
+`Accepts:` one line per accept.md item: the item - met by <path>:<line> - proven by <test or probe>, or NOT MET
+`Optional check decisions:` each red one: caused by this pull request, also red on the base for another reason, or unrelated, and why
 `Commands:` each command you ran with its result line, at most 15 lines
 `Not read:` anything you skipped, or none
 `Findings:` then one bullet per finding in this exact shape:

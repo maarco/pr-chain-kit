@@ -2,15 +2,20 @@
 from __future__ import annotations
 
 import fcntl
+import hashlib
 import json
 import math
 import re
+import threading
 from pathlib import Path
 
 from atomic import write_json_atomic
 
 SECTIONS = {"settings", "workflow", "models", "prompts", "github", "approval", "environments", "security"}
 ROLES = {"build", "fix", "gate", "review", "scout", "ui", "redesign", "escalate", "addendum"}
+KIT_PROMPTS = Path(__file__).with_name("prompts")
+# Every text released before a configuration recorded what it copied (#1041). Closed: a new text is never added here.
+RELEASED_PROMPTS = Path(__file__).with_name("prompts-released.json")
 AGENT_RETRY_NODES = ("fix", "ui_fix", "land_fix", "redesign")  # an agent that cannot start here is retried (#612)
 
 
@@ -50,6 +55,30 @@ def relative_file(root, value):
     if not path.is_relative_to(root) or not path.is_file():
         raise ValueError(f"missing file or path outside {root}: {value}")
     return path
+
+
+def _digest(path):
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def prompt_in_use(name, copy, copied, prompts_dir):
+    """The installed release's text, unless a person edited the copy beside the configuration.
+    Every configuration gets a copy of each text when it is created, so an unedited one is only old: with it, the
+    corrections of later releases never reached an agent (#1041). The board keeps a history file for each edit."""
+    kit = KIT_PROMPTS / name
+    history_dirs = {copy.parent / ".history", prompts_dir / ".history"}
+    for directory in history_dirs:
+        try:
+            saved = any(path.name.startswith(name + ".") for path in directory.iterdir())
+        except FileNotFoundError:
+            continue
+        except OSError:
+            return copy
+        if saved:
+            return copy
+    if not kit.is_file():
+        return copy
+    return kit if _digest(copy) in {copied.get(name), *read_object(RELEASED_PROMPTS).get(name, ())} else copy
 
 
 def validate_environments(environments):
@@ -170,8 +199,10 @@ def load_manifest(path):
     if type(file_limit) is not int or type(total_limit) is not int or not (0 < file_limit <= total_limit):
         raise ValueError("checkpoint byte limits must be positive integers and total must cover one file")
     delay = flow.get("ownership_verification", {}).get("wait_seconds")
-    if not is_finite_number(delay) or delay < 0:
-        raise ValueError("workflow.ownership_verification.wait_seconds must be finite and nonnegative")
+    if not is_finite_number(delay) or delay < 0 or delay > threading.TIMEOUT_MAX:
+        raise ValueError(
+            "workflow.ownership_verification.wait_seconds must be finite, nonnegative, and supported by Python's sleep range"
+        )
     limits = flow.get("limits")
     if not isinstance(limits, dict):
         raise TypeError("workflow.limits must be an object")
@@ -243,7 +274,12 @@ def load_manifest(path):
     for key, value in flow["agent_calls"].items():
         if type(value) is not int or value < -1:
             raise ValueError(f"workflow.agent_calls.{key} must be -1 or a nonnegative integer")
-    prompt_paths = {name + ".md": relative_file(path.parent, rel) for name, rel in templates.items()}
+    copied = sections["prompts"].get("copied", {})
+    if not isinstance(copied, dict):
+        raise TypeError("prompts.copied must be an object")
+    prompt_paths = {name + ".md": prompt_in_use(name + ".md", relative_file(path.parent, rel), copied,
+                                                 path.parent / "prompts")
+                    for name, rel in templates.items()}
     guide = relative_file(path.parent, sections["prompts"].get("project_field_guide"))
     approval = sections["approval"].get("agent_screenshot_approval", {})
     if not isinstance(approval, dict) or type(approval.get("enabled")) is not bool:
@@ -382,6 +418,7 @@ def update_model_entries(path, section, changes):
 
 def create_manifest(directory, kit, settings):
     """Create a complete standalone configuration in a new directory."""
+    import errno
     import os
     import shutil
     import tempfile
@@ -389,7 +426,7 @@ def create_manifest(directory, kit, settings):
     directory = Path(directory).expanduser().resolve()
     directory.parent.mkdir(parents=True, exist_ok=True)
     if directory.exists():
-        raise ValueError(f"shared config destination already exists: {directory}")
+        raise FileExistsError(f"shared config destination already exists: {directory}")
     stock = kit / "chain"
     templates = kit / "docs/specs/github-coordination/proposed"
     with tempfile.TemporaryDirectory(dir=directory.parent, prefix=".shared-config-") as staging:
@@ -410,13 +447,19 @@ def create_manifest(directory, kit, settings):
         write_json_atomic(root / "settings.json", settings, indent=2, newline=True)
         shutil.copytree(stock / "prompts", root / "prompts")
         names = {f.stem: "prompts/" + f.name for f in sorted((root / "prompts").glob("*.md"))}
+        copied = {Path(file).name: _digest(root / file) for file in names.values()}  # an unedited copy follows later releases
         (root / "prompts/project-field-guide.md").write_text("")
-        write_json_atomic(root / "prompts.json", {"templates": names, "project_field_guide": "prompts/project-field-guide.md"},
-                          indent=2, newline=True)
+        write_json_atomic(root / "prompts.json", {"templates": names, "project_field_guide": "prompts/project-field-guide.md",
+                                                  "copied": copied}, indent=2, newline=True)
         manifest = {"schema_version": 1, "files": {section: section + ".json" for section in sorted(SECTIONS)}}
         write_json_atomic(root / "config.json", manifest, indent=2, newline=True)
         load_manifest(root / "config.json")
-        os.rename(root, directory)
+        try:
+            os.rename(root, directory)
+        except OSError as error:
+            if error.errno in (errno.EEXIST, errno.ENOTEMPTY) and directory.exists():
+                raise FileExistsError(f"shared config destination already exists: {directory}") from None
+            raise
     return directory / "config.json"
 
 

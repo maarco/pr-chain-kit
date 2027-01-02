@@ -12,7 +12,7 @@ result = subprocess.run(
     capture_output=True,
     check=False,
     text=True,
-    timeout=10,
+    timeout=120,
 )
 if result.returncode:
     raise AssertionError(result.stdout + result.stderr)

@@ -7,6 +7,8 @@ import tempfile
 import unittest
 from pathlib import Path
 
+from template_config import copy_template
+
 ROOT = Path(__file__).resolve().parents[2]
 TEMPLATE = ROOT / "docs/specs/github-coordination/proposed"
 CHECK = ROOT / "bin/pr-chain-check-config"
@@ -16,7 +18,7 @@ class ConfigurationCompatibilityTest(unittest.TestCase):
     def test_prompt_and_workflow_must_match_the_kit(self):
         with tempfile.TemporaryDirectory() as directory:
             config = Path(directory) / "config"
-            shutil.copytree(TEMPLATE, config)
+            copy_template(config)
 
             def check():
                 return subprocess.run(

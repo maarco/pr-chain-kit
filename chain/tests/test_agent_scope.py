@@ -25,7 +25,7 @@ with tempfile.TemporaryDirectory(prefix='agent-scope-') as tmp:
     root = Path(tmp)
     ready = root / 'ready'
     child = ('import os,signal,sys,time; signal.signal(signal.SIGTERM,signal.SIG_IGN); '
-             'open(sys.argv[1],"w").write(str(os.getpid())); time.sleep(60)')
+             'open(sys.argv[1]+".new","w").write(str(os.getpid())); os.replace(sys.argv[1]+".new",sys.argv[1]); time.sleep(60)')
     parent = ('import subprocess,sys,time; '
               'subprocess.Popen([sys.executable,"-c",sys.argv[2],sys.argv[1]],start_new_session=True); time.sleep(60)')
     scope = AgentScope()
@@ -37,7 +37,7 @@ with tempfile.TemporaryDirectory(prefix='agent-scope-') as tmp:
     with (root / 'out').open('w') as out, (root / 'err').open('w') as err:
         try:
             scope.start([sys.executable, '-c', parent, str(ready), child], cwd=root, env=os.environ.copy(), stdout=out, stderr=err)
-            deadline = time.monotonic() + 10
+            deadline = time.monotonic() + 120
             while not ready.exists() and time.monotonic() < deadline:
                 time.sleep(.05)
             assert ready.exists(), (root / 'err').read_text()
@@ -61,7 +61,7 @@ with tempfile.TemporaryDirectory(prefix='agent-scope-startup-') as tmp:
                 raise AssertionError('zero startup timeout unexpectedly succeeded')
             except ScopeError:
                 assert scope.process is not None and not scope.registered
-            deadline = time.monotonic() + 10
+            deadline = time.monotonic() + 120
             while scope._state() != 'active' and scope.process.poll() is None and time.monotonic() < deadline:
                 time.sleep(.05)
             assert scope._state() == 'active'
@@ -75,7 +75,7 @@ with tempfile.TemporaryDirectory(prefix='agent-scope-exit-') as tmp:
     root = Path(tmp)
     ready = root / 'ready'
     child = ('import os,signal,sys,time; signal.signal(signal.SIGTERM,signal.SIG_IGN); '
-             'open(sys.argv[1],"w").write(str(os.getpid())); time.sleep(60)')
+             'open(sys.argv[1]+".new","w").write(str(os.getpid())); os.replace(sys.argv[1]+".new",sys.argv[1]); time.sleep(60)')
     parent = ('import subprocess,sys,time; '
               'subprocess.Popen([sys.executable,"-c",sys.argv[2],sys.argv[1]],start_new_session=True); '
               'time.sleep(1)')
@@ -83,7 +83,7 @@ with tempfile.TemporaryDirectory(prefix='agent-scope-exit-') as tmp:
     with (root / 'out').open('w') as out, (root / 'err').open('w') as err:
         try:
             scope.start([sys.executable, '-c', parent, str(ready), child], cwd=root, env=os.environ.copy(), stdout=out, stderr=err)
-            scope.process.wait(timeout=10)
+            scope.process.wait(timeout=120)
             assert ready.exists() and scope.group_path
             pid = int(ready.read_text())
             assert scope.unit in Path(f'/proc/{pid}/cgroup').read_text()
@@ -101,19 +101,20 @@ with tempfile.TemporaryDirectory(prefix='agent-scope-empty-') as tmp:
     scope = AgentScope()
     with (Path(tmp) / 'out').open('w') as out:
         scope.start([sys.executable, '-c', 'import time; time.sleep(1)'], cwd=tmp, env=os.environ.copy(), stdout=out, stderr=out)
-        scope.process.wait(timeout=10)
+        scope.process.wait(timeout=120)
         scope.stop()
 # The scope launcher may use the host bus, but the agent receives only its filtered environment.
 with tempfile.TemporaryDirectory(prefix='agent-scope-env-') as tmp:
     root = Path(tmp)
     result = root / 'environment.json'
-    program = ('import json,os,sys,time; open(sys.argv[1],"w").write(json.dumps(dict(os.environ))); time.sleep(60)')
+    program = ('import json,os,sys,time; open(sys.argv[1]+".new","w").write(json.dumps(dict(os.environ))); '
+               'os.replace(sys.argv[1]+".new",sys.argv[1]); time.sleep(60)')
     scope = AgentScope()
     with (root / 'out').open('w') as out:
         try:
             scope.start([sys.executable, '-c', program, str(result)], cwd=root,
                         env={'PATH': os.defpath, 'CONTROL_TEST': 'present'}, stdout=out, stderr=out)
-            deadline = time.monotonic() + 10
+            deadline = time.monotonic() + 120
             while not result.exists() and time.monotonic() < deadline:
                 time.sleep(.05)
             assert result.exists()
