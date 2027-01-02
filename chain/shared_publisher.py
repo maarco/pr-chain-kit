@@ -229,7 +229,7 @@ def _state_details(argv, repo):
     # command may have succeeded partway and needs its own reconciliation.
     allowed = {
         ("label", "create"): {"--color", "-c", "--description", "-d", "--force"},
-        ("pr", "edit"): {"--add-label", "--remove-label", "--body-file", "-F", "--base"},
+        ("pr", "edit"): {"--add-label", "--remove-label", "--body-file", "-F", "--base", "--title"},
         ("issue", "edit"): {"--add-label", "--remove-label", "--body-file", "-F"},
         ("pr", "ready"): {"--undo"}, ("pr", "close"): set(), ("issue", "close"): set(), ("run", "cancel"): set(),
     }
@@ -259,7 +259,9 @@ def _state_details(argv, repo):
         body = _option(args, "--body-file", "-F")
         base = _option(args, "--base") if group == "pr" else None
         if base:  # a stacked pull request moves to the configured base (#764); never together with another effect
-            return None if add or remove or body else {**details, "action": "base", "base": base}
+            return None if add or remove or body or "--title" in args else {**details, "action": "base", "base": base}
+        if group == "pr" and "--title" in args:
+            return None if add or remove or body else {**details, "action": "title", "title": _option(args, "--title")}
         if body and body != "-" and not add and not remove:
             digest = hashlib.sha256(Path(body).read_text().encode()).hexdigest()
             return {**details, "action": "body", "sha256": digest}
@@ -307,6 +309,8 @@ def _observe_state(details, *, env=None):
         done = row["draft"] is details["draft"]
     elif action == "base":
         done = row["base"]["ref"] == details["base"]
+    elif action == "title":
+        done = row.get("title") == details["title"]
     elif action == "body":
         done = hashlib.sha256((row.get("body") or "").encode()).hexdigest() == details["sha256"]
     else:

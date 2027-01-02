@@ -108,9 +108,10 @@ def _fold_repo(tmp_path, name, command, timeout, slot_dir, slot_count=None, *, c
     child_env.pop("PR_CHAIN_CHECK_SLOTS", None)
     if slot_count is not None:
         child_env["PR_CHAIN_CHECK_SLOTS"] = str(slot_count)
-    if test_script is not None:
-        (seed / "test_slot.py").write_text(test_script)
-        _run("git", "add", "test_slot.py", cwd=seed, env=env)
+    if test_script is not None:  # the text of test_slot.py, or {file name: text}
+        for file_name, text in (test_script if isinstance(test_script, dict) else {"test_slot.py": test_script}).items():
+            (seed / file_name).write_text(text)
+            _run("git", "add", file_name, cwd=seed, env=env)
         _run("git", "commit", "-q", "-m", "changed test", cwd=seed, env=env)
         _run("git", "push", "-q", "origin", "HEAD:refs/heads/issue-496", cwd=seed, env=env)
         head = _run("git", "rev-parse", "HEAD", cwd=seed, env=env)
