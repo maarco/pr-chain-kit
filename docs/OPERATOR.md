@@ -124,10 +124,11 @@ budgets, or approve merges, and a cross-repository audit log, are future work.
 5. UI PRs only (when `[ui] enabled`): a scratch app stack (the `[ui] stack_script`), then a vision review
    by a fresh agent whose brief carries a block about this one PR. Line 1 of `ui-verdict.md` is `PASS`,
    `FAIL` or `STACK-BROKEN`; `NOT-SHOWN` is treated as no verdict and retried. FAIL → UI fixer and only the vision review reruns (cap `max_ui`, 3). A fixer dispute triggers one same-head vision review with its evidence in the current run; a second dispute at that head rests. PASS →
+   byte-identical dark and light shots are kept as one `<route>-<size>.png`, listed under `one theme` in `overflow.json`;
    blank, unreadable, or malformed screenshots (including PNGs with extra decompressed image data) are re-shot once; transparent grayscale samples do not count as visible colors. Remaining blank shots include failed or HTML script/style responses and the first page error when present, with guidance that the address may not exist and the screen can be reached by clicks in a copy of the screenshot script. If any remain, UI review ends `UI-NO-VERDICT` and no human-gate comment is posted. Otherwise
    the screenshots are posted on the PR and it waits for a person (`AWAIT-HUMAN`). The comment lists the image count and widths from the PNG headers and shows any `Not shot:` states as `Not shown:` below the images. A retry at the same
    head keeps the existing gate comment if it still exists; a deleted comment is replaced. A GitHub rate-limit
-   error during `resume` leaves the waiting state in place for the next pass. Byte-identical dark/light captures are kept as one `<route>-<size>.png`; `overflow.json` lists the route-size under `one theme`. Comments, reviews and inline
+   error during `resume` leaves the waiting state in place for the next pass. Comments, reviews and inline
    comments containing `<!-- agent-note -->` are ignored as agent notes. If a fixer disputes human feedback
    without a commit, the PR returns to `AWAIT-HUMAN`; the disputed comments are not sent again, while new
    feedback and approval can still proceed.
