@@ -9,7 +9,8 @@ Changelog-only conflicts are resolved with the sibling changelog_merge.py. When 
 scripts/changelog.py (the changes/ entry files), a PR's own new CHANGELOG bullets then move into changes/<issue>.<section>.md in a separate commit
 and both changelog copies go back to the base branch's text; anything but pure new entries stops for a hand move.
 Exit 0 = pushed (or checks passed without --push), 2 = conflict, 3 = checks failed, 1 = anything else.
-Reads: KIT_REPO, KIT_TRAIN, KIT_PYTHON, PR_CHAIN_CHECK_SLOTS, PR_CHAIN_CHECK_SLOT_DIR.
+Reads: KIT_REPO, KIT_TRAIN, KIT_PYTHON, PR_CHAIN_CHECK_SLOTS, PR_CHAIN_CHECK_SLOT_DIR, PR_CHAIN_KNOWN_SLOW
+(JSON, test file to time: the base branch alone could not finish it on this host then, so it is left to required CI).
 """
 import fcntl
 import fnmatch
@@ -271,6 +272,13 @@ def configured_checks():
             if not test_files:
                 print("python-suite: full suite deferred to CI")
                 continue
+            known_slow = json.loads(os.environ.get("PR_CHAIN_KNOWN_SLOW") or "{}")
+            for path in [f for f in test_files if str(f) in known_slow]:
+                since = known_slow[str(path)]
+                print(f"python-suite: {path} not run: {BASE} alone timed out on it here at {since}; left to required CI")
+                print(json.dumps({"stage": "fold-main-red", "test": str(path), "first": "not run",
+                                  "main": f"not run: timed out here at {since}"}))
+                test_files.remove(path)
         if c["name"] == "python-suite":
             # One run per changed test file. A cmd with {files} runs with that file; any other cmd is a
             # whole-suite command (the suite belongs to required CI), so each file runs as a standalone script.

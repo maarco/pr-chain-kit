@@ -174,7 +174,8 @@ once by itself with a fresh check timeout. If that retry passes after the suite 
 changed test scripts defer to required CI. A passing retry is recorded as `fold-flake` in the ledger and filed
 or appended to an existing issue for that file. A test that keeps failing also runs once on the merged main alone; a
 timeout is compared with main before the rerun. When main fails it on this host too, the fold records `fold-main-red`
-in the ledger, pushes the merge and leaves the test to required CI. A persistent timeout or failure names its test in the finding,
+in the ledger, pushes the merge and leaves the test to required CI. A file that main could not finish on this host within
+its limit in the last 7 days is not started again: fold leaves it to required CI at once. A persistent timeout or failure names its test in the finding,
 so a different test or failure type does not count as the same finding on the next round. Required CI remains
 responsible for the full test suite.
 
