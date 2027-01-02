@@ -152,6 +152,19 @@ class RedesignAfterFails(unittest.TestCase):
         self.assertIn(f"stuck head={HEAD}", self.posted[1])
         self.assertEqual(self.saved["stuck_head"], HEAD)
 
+    def test_stuck_report_parks_when_label_preflight_times_out(self):
+        ctx = self.context()
+
+        def timed_out(_names):
+            raise RuntimeError("gh api labels request timed out")
+
+        ctx.pc.label_flags = timed_out
+        self.assertEqual(chain_steps.stuck_report(ctx, {}), "done")
+        self.assertEqual(len(self.posted), 2, self.posted)
+        self.assertIn("gh issue create -R o/r --label bug", self.posted[0])
+        self.assertIn("gh pr comment 812 -R o/r", self.posted[1])
+        self.assertEqual(self.saved["stuck_head"], HEAD)
+
     def test_both_shipped_workflows_have_the_limit_and_the_two_ways_out(self):
         for path in ("chain/flow.json", "docs/specs/github-coordination/proposed/workflow.json"):
             with self.subTest(path):
