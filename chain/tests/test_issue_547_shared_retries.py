@@ -47,6 +47,7 @@ class SharedRetryCapTest(unittest.TestCase):
             "state": "OPEN",
             "headRefOid": OLD_HEAD,
             "labels": [],
+            "files": [],
         }
         self.pc = SimpleNamespace(
             RETRYABLE=("NO-VERDICT", "UI-NO-VERDICT", "ERROR", "STACK-DOWN", "FETCH-FAILED", "CI-TIMEOUT", "CI-RED", "MAIN-MOVING"),
