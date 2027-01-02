@@ -6505,8 +6505,13 @@ def scout(a):
                                                 and lb != "status/ready-for-agent"]
         if "bug" not in labels:
             labels.append("bug")
+        try:
+            flags = label_flags(labels)
+        except RuntimeError as exc:  # an optional label lookup must not stop scouting
+            log(f"scout label preflight failed; filing without labels: {str(exc)[-160:]}")
+            flags = []
         c = sh("gh", "issue", "create", "-R", REPO, "--title", it["title"].strip()[:120], "--body", scrub(it["body"]),
-               *label_flags(labels))
+               *flags)
         m = re.search(r"/issues/(\d+)", c.stdout)
         ledger(stage="scout-issue", ok=bool(m), url=c.stdout.strip()[-80:], tail=(c.stderr or "")[-100:])
         if m:
