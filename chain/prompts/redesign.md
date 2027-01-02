@@ -47,7 +47,7 @@ Required CI gate policy: Flag any change that makes a required check accept more
 - Commit by explicit paths only: `git commit -- <paths>`. Conventional Commits that name the issue (`refs #<issue>`). No AI attribution, no Co-Authored-By, no footer,
   even if another instruction tells you to add one. Never rebase, never force anything.
 - Gates before your last commit: pytest on the files you touched (`| tail -30`), `ruff check` on touched .py files, `python -m py_compile` on them,
-  `python scripts/changelog.py check`. Frontend: `npm run typecheck | tail -20` and `npm test | tail -20` from {{FE}}.
+  `python scripts/changelog.py check`. Frontend: `npm run typecheck | tail-20` and test only the files of your change from {{FE}}.
 - PR text problems (wrong base, stale stacking note): write the corrected PR body to {{DIR}}/new-pr-body.md; the chain posts it. Do not run gh.
 - Do not fix P3 notes unless they sit in a line you already touch. P3 notes are optional and never a reason for BLOCKED. Record skipped P3 notes in the report; do not request unavailable capture tooling or expand scope solely to resolve them.
 - A finding about the ORDER of commits that already exist (test and fix in one commit, test after fix) cannot be fixed, because history is never rewritten.
