@@ -34,7 +34,7 @@ def entry_files(root: Path) -> list[Path]:
     folder = root / "changes"
     if not folder.is_dir():
         return []
-    return sorted(p for p in folder.iterdir() if p.is_file() and p.name != "README.md")
+    return sorted(p for p in folder.iterdir() if (p.is_file() or p.is_symlink()) and p.name != "README.md")
 
 
 def problems(root: Path) -> list[str]:
@@ -42,6 +42,9 @@ def problems(root: Path) -> list[str]:
     found = []
     for path in entry_files(root):
         where = f"changes/{path.name}"
+        if path.is_symlink():
+            found.append(f"{where}: symlinks are not allowed for changelog entries")
+            continue
         if not NAME.match(path.name):
             found.append(f"{where}: name it <issue>.<section>.md, with <section> one of {', '.join(SECTIONS)}")
             continue

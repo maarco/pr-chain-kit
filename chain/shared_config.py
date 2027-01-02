@@ -6,6 +6,7 @@ import hashlib
 import json
 import math
 import re
+import threading
 from pathlib import Path
 
 from atomic import write_json_atomic
@@ -198,8 +199,10 @@ def load_manifest(path):
     if type(file_limit) is not int or type(total_limit) is not int or not (0 < file_limit <= total_limit):
         raise ValueError("checkpoint byte limits must be positive integers and total must cover one file")
     delay = flow.get("ownership_verification", {}).get("wait_seconds")
-    if not is_finite_number(delay) or delay < 0:
-        raise ValueError("workflow.ownership_verification.wait_seconds must be finite and nonnegative")
+    if not is_finite_number(delay) or delay < 0 or delay > threading.TIMEOUT_MAX:
+        raise ValueError(
+            "workflow.ownership_verification.wait_seconds must be finite, nonnegative, and supported by Python's sleep range"
+        )
     limits = flow.get("limits")
     if not isinstance(limits, dict):
         raise TypeError("workflow.limits must be an object")
@@ -415,6 +418,7 @@ def update_model_entries(path, section, changes):
 
 def create_manifest(directory, kit, settings):
     """Create a complete standalone configuration in a new directory."""
+    import errno
     import os
     import shutil
     import tempfile
@@ -422,7 +426,7 @@ def create_manifest(directory, kit, settings):
     directory = Path(directory).expanduser().resolve()
     directory.parent.mkdir(parents=True, exist_ok=True)
     if directory.exists():
-        raise ValueError(f"shared config destination already exists: {directory}")
+        raise FileExistsError(f"shared config destination already exists: {directory}")
     stock = kit / "chain"
     templates = kit / "docs/specs/github-coordination/proposed"
     with tempfile.TemporaryDirectory(dir=directory.parent, prefix=".shared-config-") as staging:
@@ -450,7 +454,12 @@ def create_manifest(directory, kit, settings):
         manifest = {"schema_version": 1, "files": {section: section + ".json" for section in sorted(SECTIONS)}}
         write_json_atomic(root / "config.json", manifest, indent=2, newline=True)
         load_manifest(root / "config.json")
-        os.rename(root, directory)
+        try:
+            os.rename(root, directory)
+        except OSError as error:
+            if error.errno in (errno.EEXIST, errno.ENOTEMPTY) and directory.exists():
+                raise FileExistsError(f"shared config destination already exists: {directory}") from None
+            raise
     return directory / "config.json"
 
 

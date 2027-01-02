@@ -43,7 +43,7 @@ Required CI gate policy: Flag any change that makes a required check accept more
   never-read-whole files stay never-read-whole.
 - Red-first: for each bug finding commit a failing regression test ALONE first (run it, see it fail), then commit the fix in a second commit that never edits that test.
   A finding no test can reach (doc wording, PR text) says so in its fix commit.
-- Changelog: never edit a changelog file. A user-visible change adds `{{FRAG_DIR}}/<issue>.<section>.md` (read the fragment README in that folder).
+- Changelog: follow the field guide. {{CHANGELOG_NOTE_RULE}} {{FRAGMENT_CHANGE_RULE}}
 - Commit by explicit paths only: `git commit -- <paths>`. Conventional Commits that name the issue (`refs #<issue>`). No AI attribution, no Co-Authored-By, no footer,
   even if another instruction tells you to add one. Never rebase, never force anything.
 - Gates before your last commit: pytest on the files you touched (`| tail -30`), `ruff check` on touched .py files, `python -m py_compile` on them,

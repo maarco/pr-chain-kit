@@ -121,7 +121,11 @@ class SharedLoopPolicyTests(unittest.TestCase):
 
     def test_a_full_thread_limit_holds_resume_no_longer_than_new_work_needs(self):
         calls = self._run_loop(2, shared=True, stop_command="never", external_chains=2)
-        self.assertCountEqual([args[0] for args in calls], ["resume", "batch-step"],
+        maintenance = [args for args in calls if args[0] == "doctor"]
+        self.assertEqual(len(maintenance), 1, calls)
+        self.assertEqual(maintenance[0][:3], ["doctor", "--read-only", "--repo"], calls)
+        work = [args for args in calls if args[0] != "doctor"]
+        self.assertCountEqual([args[0] for args in work], ["resume", "batch-step"],
                               "resume and the batch turn start beside a full limit; new work does not")
 
 

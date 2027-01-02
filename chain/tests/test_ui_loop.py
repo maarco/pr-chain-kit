@@ -22,7 +22,8 @@ def check(name, got, want):
     if not ok: fails.append(name)
 
 def scenario(name, reviews, uis, fixes, want, want_trace, max_ui=3):
-    st = dict(head="h0", n=0, trace=[])
+    pc.state_path(1).unlink(missing_ok=True)
+    st = {"head": "h0", "n": 0, "trace": [], "ui_extras": []}
     info = dict(number=1, state="OPEN", files=[{"path": "packages/web/frontend/src/App.tsx"}], author={"login": "owner"},
                 isCrossRepository=False, headRefName="pr", title="t", body="")
     assert any(pc.UI_RE.search(f["path"]) for f in info["files"])
@@ -41,10 +42,15 @@ def scenario(name, reviews, uis, fixes, want, want_trace, max_ui=3):
     def review(pr, rnd, kind, model, post, old=None, extra="", **kw):
         k, v = rs.pop(0); assert k == kind, (name, k, kind)
         st["trace"].append(f"{kind}@{st['head']}"); return v, vfile(v), st["head"]
-    def ui_review(pr, rnd, head, a):
-        v = us.pop(0); st["trace"].append(f"ui@{head}"); return v, vfile(v), head
+    def ui_review(pr, rnd, head, a, extra=""):
+        v = us.pop(0)
+        st["trace"].append(f"ui@{head}")
+        st["ui_extras"].append(extra)
+        return v, vfile(v), head
     def fix(pr, rnd, model, vp, head, last, **kw):
         r = fs.pop(0); st["trace"].append(f"fix@{head}")
+        if isinstance(r, tuple):
+            return r
         if r != "OK": return (None, "fixer said BLOCKED") if r == "BLOCKED" else ("DISPUTE", "no")
         st["n"] += 1; st["head"] = f"h{st['n']}"; return st["head"], "pushed"
     pc.review, pc.ui_review, pc.fix = review, ui_review, fix
@@ -68,6 +74,14 @@ scenario("E audit fails after the UI fix: code fixer, then a full lap", R + [("g
          ["FAIL", "PASS", "PASS"], ["OK", "OK"], "AWAIT-HUMAN",
          ["review@h0", "gate@h0", "ui@h0", "fix@h0", "ui@h1", "gate@h1", "fix@h1", "review@h2", "gate@h2", "ui@h2"])
 scenario("F UI review gives no verdict after a fix", R, ["FAIL", None], ["OK"], "UI-NO-VERDICT", ["review@h0", "gate@h0", "ui@h0", "fix@h0", "ui@h1"])
+evidence = "The chat and message composer are visible in the saved screenshot."
+st = scenario("H UI fixer dispute retries the same head with its evidence", R, ["FAIL", "PASS"],
+              [("DISPUTE", evidence)], "AWAIT-HUMAN",
+              ["review@h0", "gate@h0", "ui@h0", "fix@h0", "ui@h0"])
+check("H disputed UI evidence reaches the retry", st["ui_extras"], ["", evidence])
+st = scenario("I a second UI fixer dispute rests after exactly two checks", R, ["FAIL", "FAIL"],
+              [("DISPUTE", evidence), ("DISPUTE", evidence)], "RESTING",
+              ["review@h0", "gate@h0", "ui@h0", "fix@h0", "ui@h0", "fix@h0"])
 # G (11-16): NOT-SHOWN is no longer an answer. The reviewer must produce THE shot (the PR's recipe or proof, its own
 # staging, terminal shots from the PR's tmux specs) or FAIL with a fix agents can make. A NOT-SHOWN file parses as no
 # verdict: no human gate, no comment asking a person; the run ends UI-NO-VERDICT and is retried like any missing verdict.
