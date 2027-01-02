@@ -51,13 +51,14 @@ jobs:
       - name: Python and a throwaway HOME on the self-hosted Mac
         if: runner.environment != 'github-hosted'
         run: |
-          rm -rf "$RUNNER_TEMP/home"
-          rm -rf "$RUNNER_TEMP/venv"
-          uv venv --clear --seed --quiet --managed-python --python "${{ matrix.python }}" "$RUNNER_TEMP/venv"
-          echo "$RUNNER_TEMP/venv/bin" >> "$GITHUB_PATH"
-          mkdir -p "$RUNNER_TEMP/home"
-          echo "HOME=$RUNNER_TEMP/home" >> "$GITHUB_ENV"
-          echo "GH_CONFIG_DIR=$RUNNER_TEMP/home/.config/gh" >> "$GITHUB_ENV"
+          # New folders each time, never a fixed name: processes of a lost job can still write to its folders, so neither the
+          # runner nor this step can rely on removing them (#960).
+          setup_dir="$(mktemp -d "$RUNNER_TEMP/setup.XXXXXX")"
+          uv venv --seed --quiet --managed-python --python "${{ matrix.python }}" "$setup_dir/venv"
+          echo "$setup_dir/venv/bin" >> "$GITHUB_PATH"
+          mkdir "$setup_dir/home"
+          echo "HOME=$setup_dir/home" >> "$GITHUB_ENV"
+          echo "GH_CONFIG_DIR=$setup_dir/home/.config/gh" >> "$GITHUB_ENV"
           # macOS deletes files that look old from its own temporary folder every night, also while a test runs (#929).
           echo "TMPDIR=$RUNNER_TEMP" >> "$GITHUB_ENV"
       - name: Tools the tests use
@@ -65,8 +66,10 @@ jobs:
           python -m pip install --quiet ruff pytest
       - name: Verify workflow configuration matches the kit
         run: |
-          python -B chain/tests/template_config.py "$RUNNER_TEMP/template-config"
-          python -B bin/pr-chain-check-config "$RUNNER_TEMP/template-config/config.example.json"
+          # A new folder each time: the self-hosted runner's own cleanup can stop halfway and leave the last job's files (#960).
+          config_dir="$(mktemp -d "$RUNNER_TEMP/template-config.XXXXXX")"
+          python -B chain/tests/template_config.py "$config_dir/kit"
+          python -B bin/pr-chain-check-config "$config_dir/kit/config.example.json"
       - name: Tests
         # The test files are independent scripts: run one per core, then report in file order with the same
         # ok/FAIL lines the chain reads from CI logs (#430). Serial took ~9.5 minutes on macOS, parallel ~3.

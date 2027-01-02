@@ -1622,7 +1622,7 @@ assert _has_repro(ctx, {{"number": 1, "labels": [{{"name": "bug"}}]}}) is False
             selected = shared_steps.shared_select(self.ctx, {})
 
         self.assertEqual(selected, "error")
-        self.assertEqual(reads, {1: 2, 2: 1})
+        self.assertEqual(reads, {1: 1, 2: 1})
         self.assertIn("cannot read shared pr ownership", self.ctx.why)
 
     def test_pause_at_claim_boundary_retries_selection_and_finds_pr(self):
