@@ -53,7 +53,7 @@ def land_with_required_draft_dod(
     fresh_dod_offset=None, stale_dod_offset=None, pre_ready_failure_then_pass=False,
     pre_ready_failure_persists=False, ready_offset=-5,
     prior_ready_event=False, ready_event_delayed=False, pre_ready_dod_equal_ready_timestamp=False,
-    pass_dod_offset=None, no_required_dod=False, no_dod_run=False,
+    pass_dod_offset=None, second_ready_event=False, no_required_dod=False, no_dod_run=False,
 ):
     tmp_path = Path(tempfile.mkdtemp(prefix="land-", dir=tmp_path))
     root = Path(__file__).resolve().parents[2]
@@ -69,6 +69,7 @@ def land_with_required_draft_dod(
         time.gmtime(clock_start + (pass_dod_offset if pass_dod_offset is not None else ready_offset + 5)),
     )
     ready_event_at = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(clock_start + ready_offset))
+    second_ready_event_at = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(clock_start + ready_offset + 10))
     prior_ready_event_at = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(clock_start + ready_offset - 20))
     stale_dod_at = time.strftime(
         "%Y-%m-%dT%H:%M:%SZ", time.gmtime(clock_start + (stale_dod_offset if stale_dod_offset is not None else -10))
@@ -108,7 +109,8 @@ def land_with_required_draft_dod(
         "if [ -f \"$PROBE_TIMELINE_CALLS\" ]; then calls=$(cat \"$PROBE_TIMELINE_CALLS\"); fi; "
         "calls=$((calls + 1)); printf '%s' \"$calls\" > \"$PROBE_TIMELINE_CALLS\"; "
         "if [ -f \"$PROBE_READY\" ]; then "
-        "if [ \"$PROBE_READY_EVENT_DELAYED\" = 1 ] && [ \"$calls\" -eq 2 ]; then printf '1 %s\\n' \"$PROBE_PRIOR_READY_EVENT_AT\"; "
+        "if [ \"$PROBE_SECOND_READY_EVENT\" = 1 ] && [ \"$calls\" -ge 3 ]; then printf '3 %s\\n' \"$PROBE_SECOND_READY_EVENT_AT\"; "
+        "elif [ \"$PROBE_READY_EVENT_DELAYED\" = 1 ] && [ \"$calls\" -eq 2 ]; then printf '1 %s\\n' \"$PROBE_PRIOR_READY_EVENT_AT\"; "
         "else printf '2 %s\\n' \"$PROBE_READY_EVENT_AT\"; fi; "
         "elif [ \"$PROBE_PRIOR_READY_EVENT\" = 1 ]; then printf '1 %s\\n' \"$PROBE_PRIOR_READY_EVENT_AT\"; fi ;;\n"
         "  repos/example/repo/rules/branches/main) if [ \"$PROBE_NO_REQUIRED_DOD\" = 1 ]; then printf '%s\\n' '[]'; "
@@ -133,6 +135,7 @@ def land_with_required_draft_dod(
         "PROBE_PRE_READY_FAILURE_PERSISTS": "1" if pre_ready_failure_persists else "0",
         "PROBE_PRIOR_READY_EVENT": "1" if prior_ready_event else "0",
         "PROBE_READY_EVENT_DELAYED": "1" if ready_event_delayed else "0",
+        "PROBE_SECOND_READY_EVENT": "1" if second_ready_event else "0",
         "PROBE_TIMELINE_CALLS": str(tmp_path / "timeline-calls"),
         "PROBE_DOD_CALLS": str(tmp_path / "dod-calls"),
         "PROBE_DOD_COMPLETED_AT": fresh_dod_at,
@@ -143,6 +146,7 @@ def land_with_required_draft_dod(
         "PROBE_NO_DOD_RUN": "1" if no_dod_run else "0",
         "PROBE_PRIOR_READY_EVENT_AT": prior_ready_event_at,
         "PROBE_READY_EVENT_AT": ready_event_at,
+        "PROBE_SECOND_READY_EVENT_AT": second_ready_event_at,
         "PROBE_CLOCK_START": str(clock_start),
         "LAND_PAUSE": str(pause_seconds),
     }
@@ -271,6 +275,24 @@ def test_landing_paths_wait_for_pass_when_pre_ready_failure_shares_ready_timesta
         assert result.returncode == 0, result.stdout + result.stderr
         if not approve_only:
             assert (ready.parent / "merge-attempted").exists()
+
+
+def test_landing_paths_rechecks_a_second_ready_event(tmp_path):
+    head = "a" * 40
+    after = {"state": "OPEN", "isDraft": False, "author": {"login": "owner"}, "headRefOid": head,
+             "baseRefOid": "b" * 40, "baseRefName": "main", "mergeStateStatus": "CLEAN", "reviewDecision": "",
+             "statusCheckRollup": [{"name": "dod/ready-for-review", "conclusion": "SUCCESS"}],
+             "mergedBy": None, "mergeCommit": None}
+    for approve_only in (False, True):
+        result, ready = land_with_required_draft_dod(
+            tmp_path, after, approve_only=approve_only, pre_ready_failure_then_pass=True,
+            ready_offset=0, pass_dod_offset=5, second_ready_event=True,
+        )
+        output = result.stdout + result.stderr
+        assert ready.exists()
+        assert result.returncode != 0, output
+        assert "still red and not re-run since ready" in output, output
+        assert not (ready.parent / "merge-attempted").exists(), output
 
 
 def test_landing_paths_wait_when_pass_shares_ready_timestamp(tmp_path):
@@ -412,6 +434,8 @@ if __name__ == "__main__":  # the kit runs each test file as a script; the disco
         test_approve_only_waits_for_pass_after_a_failure_started_before_ready(Path(d))
     with tempfile.TemporaryDirectory() as d:
         test_landing_paths_wait_for_pass_when_pre_ready_failure_shares_ready_timestamp(Path(d))
+    with tempfile.TemporaryDirectory() as d:
+        test_landing_paths_rechecks_a_second_ready_event(Path(d))
     with tempfile.TemporaryDirectory() as d:
         test_landing_paths_wait_when_pass_shares_ready_timestamp(Path(d))
     with tempfile.TemporaryDirectory() as d:
