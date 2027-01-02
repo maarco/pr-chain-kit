@@ -240,6 +240,10 @@ class World:
             if "--delete-branch" in a:
                 self.g("update-ref", "-d", f"refs/heads/{self.prs[n]['branch']}", cwd=self.up)
             return ok_proc()
+        if a[:1] == ("api",) and "/issues/" in a[1] and a[1].rsplit("/", 1)[-1].isdigit():
+            p = self.prs[int(a[1].rsplit("/", 1)[-1])]
+            return ok_proc(json.dumps({"updated_at": "2026-01-01T00:00:00Z",
+                                       "labels": [{"name": x} for x in p.get("labels", [])]}))
         if a[:1] == ("api",) and "/git/ref/heads/" in a[1]:
             branch = a[1].split("/git/ref/heads/")[1]
             return ok_proc(next(p["head"] for p in self.prs.values() if p["branch"] == branch) + "\n")

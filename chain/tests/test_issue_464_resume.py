@@ -109,6 +109,13 @@ class ResumeLane(unittest.TestCase):
         self.assertEqual(out["chain"][0]["approved"]["gate_head"], HEAD)
         self.assertEqual(out["needs_person_rows"], 0)
 
+    def test_post_approval_feedback_runs_again_through_the_human_gate(self):
+        saved = self.seed(self.work, 412, **GATE)
+        with patch.object(pc, "approval_withdrawn", return_value="a comment after the approval asks for changes"):
+            out = resume_pass(self.work, {412: pr()}, remote=[(412, saved)])
+        self.assertEqual([(c["number"], c["status"]) for c in out["chain"]], [(412, "AWAIT-HUMAN")])
+        self.assertEqual(out["needs_person_rows"], 0)
+
     def test_local_save_without_a_shared_claim_resumes_without_its_approval(self):
         """A BATCH-READY save that exists only on this host (carried from an older release, or left by a lost claim) is
         not proof of approval. The chain runs without it and its dispatch is told so (#497); no file is rewritten, in a

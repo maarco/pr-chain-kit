@@ -149,6 +149,13 @@ def child(scenario, root, bare, checkout, config, ssh, heads):
     pc.pr_info = lambda number, *, fresh=False: dict(prs[number])
     pc.pr_checks = pr_checks
     pc.gh_events = lambda path: list(events) if path.endswith(f"issues/{APPROVED}/events") else []
+
+    def issue_projection(*args):
+        number = int(args[1].rsplit("/", 1)[-1])
+        updated_at = max((event["created_at"] for event in events), default=GATE_AT)
+        return {"updated_at": updated_at, "labels": list(prs[number]["labels"])}
+
+    pc.gh_json = issue_projection
     pc.branch_head = lambda info: info["headRefOid"]
     pc.pr_state = lambda number: prs[number]["state"]
     pc.chain_label = lambda *_args, **_kwargs: None

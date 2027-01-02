@@ -4610,9 +4610,21 @@ def _resume_route(ctx):
         return "resume_seed_check" if _open_comment(ctx, saved, current_head) else "new_pr"
     waited = status == "LAND-STOPPED" or status == "WAITING-CI" and state.get("ci_wait") != "review"
     if (status == "READY" or waited and state.get("gate_at")) and ctx.external_entry != "land":
+        feedback_payload = None
         try:
             if waited:  # it was approved once; the label may be gone since, as approval_withdrawn checks for a batch
-                unapproved = ctx.pc.HUMAN_LABEL not in _label_names(info)
+                signal = getattr(ctx.pc, "comment_after_approval", ctx.pc.human_signal)
+                try:
+                    kind, payload = signal(ctx.pr, state)
+                except Exception:
+                    if ctx.pc.HUMAN_LABEL in _label_names(info):
+                        raise
+                    unapproved = True  # keep the previous safe route if fresh projection is unavailable
+                else:
+                    feedback_payload = payload if kind == "feedback" else None
+                    unapproved = kind == "feedback" or (
+                        kind != "approved" and ctx.pc.HUMAN_LABEL not in _label_names(info)
+                    )  # #922: use the fresh signal to resolve a cached label projection
             else:
                 unapproved = _needs_a_person(ctx, info) and not (
                     state.get("gate_at") and ctx.pc.human_signal(ctx.pr, state)[0] == "approved")
@@ -4620,6 +4632,17 @@ def _resume_route(ctx):
             ctx.why = f"cannot read whether #{ctx.pr} still needs an approval: {str(exc)[:160]}"
             return "unknown"
         if unapproved:
+            if feedback_payload is not None:
+                seed = (
+                    ctx.pc.prepare_shared_human_seed(ctx.pr, state, feedback_payload)
+                    if hasattr(ctx.pc, "prepare_shared_human_seed")
+                    else None
+                )
+                if seed is None:
+                    ctx.why = "human feedback was detected but no verified seed was prepared"
+                    return "unknown"
+                ctx.seed = Path(seed)
+                return "resume_seed_check"
             ctx.counts.clear()
             if _open_comment(ctx, state, current_head):
                 return "resume_seed_check"
@@ -4632,7 +4655,10 @@ def _resume_route(ctx):
     if status in ("LAND-STOPPED", "BATCH-READY"):
         return "resume_land_try"
     if status == "AWAIT-HUMAN":
-        kind, payload = ctx.pc.human_signal(ctx.pr, state)
+        why = str(state.get("why") or "")
+        signal = (getattr(ctx.pc, "comment_after_approval", ctx.pc.human_signal)
+                  if why.startswith("trusted feedback after BATCH-READY:") else ctx.pc.human_signal)
+        kind, payload = signal(ctx.pr, state)
         if kind == "approved":
             ctx.approved = state
             return "resume_land_try"

@@ -7367,13 +7367,43 @@ def dismiss_human_feedback(pr, vp):
         set_state(pr, dismissed_feedback=sorted(set(st.get("dismissed_feedback", [])) | set(match.group(1).split(","))))
 
 
-def human_signal(pr, st):
-    """('approved'|'feedback'|None, payload) from what trusted people did on the PR after the gate comment."""
+def human_signal(pr, st, info=None):
+    """One cached ('approved'|'feedback'|None, payload) snapshot of trusted activity after the gate comment."""
     since = st["gate_at"]
+    projection = gh_json("api", f"repos/{REPO}/issues/{pr}", "--jq", "{updated_at, labels, comments}")
+    updated_at = projection.get("updated_at")
+    fresh_info = {"labels": projection.get("labels") or []}
+    comment_count = projection.get("comments")
+    seen = state_path(pr).with_name("comments.quiet")
+    mark = f"{since} {updated_at} {comment_count}"
+    if isinstance(updated_at, str) and updated_at and seen.is_file():
+        cached_mark, separator, cached_signal = seen.read_text().partition("\n")
+        if cached_mark == mark:
+            if separator:
+                try:
+                    snapshot = json.loads(cached_signal)
+                except (TypeError, ValueError):
+                    snapshot = None
+                if isinstance(snapshot, list) and len(snapshot) == 2:
+                    kind, payload = snapshot
+                    if kind == "feedback" and isinstance(payload, list) and all(
+                        isinstance(note, list) and len(note) == 2 and all(isinstance(part, str) for part in note)
+                        for note in payload
+                    ):
+                        payload = [tuple(note) for note in payload]
+                        dismissed = set(st.get("dismissed_feedback", []))
+                        payload = [note for note in payload if feedback_key(note) not in dismissed]
+                        if not payload:
+                            return None, None
+                        return kind, payload
+                    if kind == "approved" and isinstance(payload, str):
+                        return kind, payload
+                    if kind is None and payload is None:
+                        return None, None
     labeled = [e["created_at"] for e in gh_events(f"repos/{REPO}/issues/{pr}/events")
                if e.get("event") == "labeled" and e.get("label", {}).get("name") == HUMAN_LABEL
                and (e.get("actor") or {}).get("login") in TRUSTED and e["created_at"] > since]
-    have = HUMAN_LABEL in {lb["name"] for lb in gh_client().pr(pr)["labels"]}
+    have = HUMAN_LABEL in {lb["name"] for lb in fresh_info["labels"]}
     approved_at = max(labeled) if labeled and have else None
     notes = []
     for c in gh_events(f"repos/{REPO}/issues/{pr}/comments"):
@@ -7392,10 +7422,14 @@ def human_signal(pr, st):
     approval_notes = notes
     notes = [n for n in notes if feedback_key(n) not in st.get("dismissed_feedback", [])]
     if approved_at and not [n for n in approval_notes if n[0] > approved_at]:
-        return "approved", approved_at
-    if notes:
-        return "feedback", sorted(notes)
-    return None, None
+        signal = "approved", approved_at
+    elif notes:
+        signal = "feedback", sorted(notes)
+    else:
+        signal = None, None
+    if isinstance(updated_at, str) and updated_at and not DRY and seen.parent.is_dir():
+        seen.write_text(mark + "\n" + json.dumps(signal, ensure_ascii=False))
+    return signal
 
 
 def pr_updated(pr):
@@ -7927,11 +7961,20 @@ def shared_resume_all(a, workers=None):
             elif state.get("status") == "BATCH-READY" and CFG.land_mode != "batch":
                 info = pr_info(number)
                 if why := approval_withdrawn(info, state):
-                    note = f"approval withdrawn after BATCH-READY: {why}; a person decides"
-                    # The shared claim stays BATCH-READY, so every pass sees the same withdrawal: record it once.
-                    # A dry run records nothing: die() writes the local state.
-                    seen = DRY or _local_needs_person_why(number) == note
-                    result = "NEEDS-PERSON" if seen else die(number, "NEEDS-PERSON", note)
+                    if why == "a comment after the approval asks for changes":
+                        note = f"trusted feedback after BATCH-READY: {why}; sending it through the human gate"
+                        if DRY:
+                            log(f"[dry] #{number} would send post-approval feedback to the fixer")
+                            result = "AWAIT-HUMAN"
+                        else:
+                            die(number, "AWAIT-HUMAN", note)
+                            result = run_chain(number, a, entry="resume", context=resume_context)
+                    else:
+                        note = f"approval withdrawn after BATCH-READY: {why}; a person decides"
+                        # The shared claim stays BATCH-READY, so every pass sees the same withdrawal: record it once.
+                        # A dry run records nothing: die() writes the local state.
+                        seen = DRY or _local_needs_person_why(number) == note
+                        result = "NEEDS-PERSON" if seen else die(number, "NEEDS-PERSON", note)
                 elif number not in claimed_ready or branch_head(info) != state.get("gate_head"):
                     # No shared claim backs this save, or the claim approved another head. The local file may still say
                     # BATCH-READY at this head and the dispatch reads it, so the dispatch is told the saved approval does
@@ -9275,17 +9318,38 @@ def held_label(info):
     return "label " + ", ".join(sorted(names)) if names else None
 
 
+def comment_after_approval(pr, st):
+    """Compatibility name for the single post-gate signal snapshot (#922)."""
+    return human_signal(pr, st)
+
+
 def approval_withdrawn(info, st=None):
     """Why a BATCH-READY PR's approval no longer stands on GitHub, or None: a draft, a hold or blocking label, the human
-    label gone from a PR that passed the human gate (STATE gate_at), changes requested, or an approval dismissed (review
-    required again). An empty reviewDecision (no review required) withdraws nothing."""
+    label gone from a PR that passed the human gate (STATE gate_at), changes requested, an approval dismissed (review
+    required again), or a later comment on such a PR that asks for changes. An empty reviewDecision (no review required) withdraws nothing."""
     if info.get("isDraft"):
-        return "draft"
-    if held_label(info):
-        return held_label(info)
-    if (st or {}).get("gate_at") and HUMAN_LABEL not in {lb["name"] for lb in info.get("labels") or []}:
-        return f"the {HUMAN_LABEL} label is missing"
-    return {"CHANGES_REQUESTED": "changes requested", "REVIEW_REQUIRED": "approval dismissed"}.get(info.get("reviewDecision") or "")
+        withdrawn = "draft"
+    elif hold := held_label(info):
+        withdrawn = hold
+    elif (st or {}).get("gate_at") and HUMAN_LABEL not in {lb["name"] for lb in info.get("labels") or []}:
+        withdrawn = f"the {HUMAN_LABEL} label is missing"
+    else:
+        withdrawn = {"CHANGES_REQUESTED": "changes requested", "REVIEW_REQUIRED": "approval dismissed"}.get(
+            info.get("reviewDecision") or ""
+        )
+    if (st or {}).get("gate_at"):
+        try:
+            kind, _payload = comment_after_approval(info["number"], st)
+            if kind == "feedback":
+                return "a comment after the approval asks for changes"
+            if kind == "approved" and withdrawn in (
+                f"the {HUMAN_LABEL} label is missing", "changes requested", "approval dismissed"
+            ):
+                withdrawn = None  # the older PR projection missed the latest trusted approval
+        except Exception:  # noqa: BLE001 -- another withdrawal already keeps this PR out of the landing
+            if withdrawn is None:
+                raise
+    return withdrawn
 
 
 def _batch_step_body(a, run_chains=True):
@@ -9356,12 +9420,17 @@ def _batch_step_body(a, run_chains=True):
                 chains.append((n, None))
                 skip.add(n)
             elif (why := approval_withdrawn(info, ready[n])):  # a person decides; an open batch that holds it closes as changed
-                note = f"approval withdrawn after BATCH-READY: {why}; a person decides"
+                feedback = why == "a comment after the approval asks for changes"
+                status = "AWAIT-HUMAN" if feedback else "NEEDS-PERSON"
+                note = (f"trusted feedback after BATCH-READY: {why}; sending it through the human gate" if feedback
+                        else f"approval withdrawn after BATCH-READY: {why}; a person decides")
                 if DRY:
-                    log(f"[dry] #{n} would end NEEDS-PERSON: {note}")
+                    log(f"[dry] #{n} would end {status}: {note}")
                 else:
-                    rows.append((n, die(n, "NEEDS-PERSON", note)))
-                del ready[n]  # not planned; a batch member with no ready entry counts as changed (batch_open_step)
+                    rows.append((n, die(n, status, note)))
+                if feedback:
+                    chains.append((n, None))
+                ready[n] = {}  # not planned; no saved gate head makes an open batch count it as changed
                 skip.add(n)  # DRY writes nothing, so batch_ready() still lists it after the open batch closes
             elif merged_stacked_base:
                 chains.append((n, None))
