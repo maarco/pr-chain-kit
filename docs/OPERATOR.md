@@ -182,7 +182,8 @@ Before a merge check starts, fold acquires a host-wide file-lock slot shared by 
 `PR_CHAIN_CHECK_SLOTS` to the slot count (default `1`) consistently for every loop on the host. The lock directory
 defaults to `/tmp/pr-chain-check-slots`; `PR_CHAIN_CHECK_SLOT_DIR` selects another shared writable directory. A waiting
 check logs the occupied slots and its acquired slot. The check timeout starts after acquisition, and the operating
-system releases the lock when its holder exits, so stale lock files need no cleanup.
+system releases the lock when its holder exits, so stale lock files need no cleanup. Waiting does not count against the
+fold's own time limit either; a fold that has waited 2 hours in total stops and is tried again later.
 
 If a merge-time check reports a filesystem quota or space exhaustion diagnostic, the chain parks the PR in
 `NEEDS-PERSON` instead of sending the failure to a fixer. Check the affected host filesystem and quota, free enough
