@@ -20,6 +20,7 @@ with tempfile.TemporaryDirectory(prefix="board737-") as tmp:
     board = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
     loader.exec_module(board)
     board.WORK = work
+    live_issue_pr_references = board.issue_pr_references
     board.refresh_pick = lambda: None
     board.tok_maps = lambda: ({}, {})
     board.usd_maps = lambda: ({}, {})
@@ -125,6 +126,102 @@ with tempfile.TemporaryDirectory(prefix="board737-") as tmp:
         assert failed_issues.get("refreshing") is False, failed_issues
         assert failed_issues["age"] >= 90 and failed_issues["warning"], failed_issues
         assert failed_issues["issues"][0]["title"] == "old issue" and issue_reads == ["open"], failed_issues
+
+        def stale_count_snapshot():
+            return {"data": {"repository": {"issues": {"totalCount": 1}, "pullRequests": {"totalCount": 1}}}}
+
+        def cached_issue_references():
+            return [{"number": 737, "body": ""}]
+
+        def verify_expired_source(path, key, cached, expected_refreshing, expected_title):
+            board.gh_cache.clear()
+            board.gh_errors.clear()
+            board.gh_failed_at.clear()
+            board.gh_busy.clear()
+            for cache_key, (age, value) in cached.items():
+                board.gh_cache[cache_key] = (time.time() - age, value)
+            entered, release, response_ready = threading.Event(), threading.Event(), threading.Event()
+            fetches = []
+            last_good = board.gh_cache[key][1]
+
+            def held_fetch(fetch_key, _args):
+                fetches.append(fetch_key)
+                entered.set()
+                release.wait(5)
+                board.gh_cache[fetch_key] = (time.time(), last_good)
+                board.gh_errors.discard(fetch_key)
+                board.gh_failed_at.pop(fetch_key, None)
+                return last_good
+
+            board.gh_fetch = held_fetch
+            answers = []
+
+            def request():
+                try:
+                    answers.append(get(path))
+                except Exception as exc:
+                    answers.append(exc)
+                finally:
+                    response_ready.set()
+
+            worker = threading.Thread(target=request)
+            worker.start()
+            try:
+                assert entered.wait(1), f"{key}: the background read did not start"
+                returned_while_refreshing = response_ready.wait(0.5)
+            finally:
+                release.set()
+                worker.join(5)
+            assert returned_while_refreshing, f"{key}: endpoint waited for its expired cache refresh"
+            assert len(answers) == 1 and isinstance(answers[0], dict), answers
+            result = answers[0]
+            rows = result.get("prs", result.get("issues", []))
+            assert rows and rows[0]["title"] == expected_title, result
+            assert result["refreshing"] is expected_refreshing, result
+            assert fetches == [key], fetches
+
+        board.issue_pr_references = live_issue_pr_references
+        board.issue_branch_statuses = lambda *_args, **_kwargs: {}
+        verify_expired_source(
+            "/api/prs?state=open",
+            "list:open",
+            {"list:open": (601, [pull("saved pull request")] )},
+            True,
+            "saved pull request",
+        )
+        verify_expired_source(
+            "/api/issues?state=open",
+            "ilist:open",
+            {
+                "ilist:open": (601, [{"number": 737, "title": "saved issue", "updatedAt": "2026-12-29T12:00:00Z"}]),
+                "repocounts": (10, stale_count_snapshot()),
+                "issue-pr-references": (10, cached_issue_references()),
+            },
+            True,
+            "saved issue",
+        )
+        verify_expired_source(
+            "/api/issues?state=open",
+            "repocounts",
+            {
+                "ilist:open": (10, [{"number": 737, "title": "saved issue", "updatedAt": "2026-12-29T12:00:00Z"}]),
+                "repocounts": (601, stale_count_snapshot()),
+                "issue-pr-references": (10, cached_issue_references()),
+            },
+            False,
+            "saved issue",
+        )
+        verify_expired_source(
+            "/api/issues?state=open",
+            "issue-pr-references",
+            {
+                "ilist:open": (10, [{"number": 737, "title": "saved issue", "updatedAt": "2026-12-29T12:00:00Z"}]),
+                "repocounts": (10, stale_count_snapshot()),
+                "issue-pr-references": (601, cached_issue_references()),
+            },
+            True,
+            "saved issue",
+        )
     finally:
         server.shutdown()
         server.server_close()
