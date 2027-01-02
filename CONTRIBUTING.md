@@ -29,6 +29,10 @@ the clone with `python3 -B bin/pr-chain ...` and a `pr-chain.local.toml` (gitign
 ## Rules for a PR
 
 - One change per PR, linked to its issue (`Fixes #N`).
+- The PR body has these sections, or review fails it (the PR template already has the headings):
+  - `Fixes #N`
+  - `## Fix brief` with a `Root cause:` line (for a feature, what is missing) and a `Regression test:` line
+  - `## How to see it` with the exact steps or command that shows the change
 - New behavior gets a test in `chain/tests/` that fails without the change. Test against the real thing when you
   can (a real release archive, the board in a real browser) rather than a fake written from memory (#318, #323).
 - User-visible changes add a note file `changes/<issue>.<added|changed|fixed>.md` (not needed for docs-only or

@@ -20,12 +20,15 @@ lanes), everything else is the real file with names swapped for placeholders.
 | `.github/scripts/setup-branch-protection.sh` | One command to configure branch protection, required checks, CODEOWNERS review; `--check` verifies | yes (run once) |
 | `.github/CODEOWNERS` | Code-owner review; the two accounts in pr-chain.toml `[accounts]` own everything | yes |
 | `scripts/changelog.py` + `changes/README.md` | The changelog-fragment rule: a PR adds `changes/<issue>.<section>.md`, never edits `CHANGELOG.md`; `check` enforces it in CI | yes — matches pr-chain.toml `[changelog]` |
+| `.github/pull_request_template.md` | Pre-fills each PR body with the sections review and the DoD gate require | yes |
 | `docs/specs/TEMPLATE.md`, `docs/specs/FIX_BRIEF.md` | Spec template and fix-brief format the DoD gate looks for | yes (DoD) |
 | `../SOFTWARE_DEVELOPMENT_LIFECYCLE.md` | The whole human+agent development flow these gates enforce; adapt account names and worktree paths | read first |
 
 ## Order to adopt
 
-1. Copy `.github/CODEOWNERS`, `scripts/changelog.py`, `changes/README.md`, `docs/specs/` and edit the placeholders.
+Every PR body has `Fixes #N`, `## Fix brief` (`Root cause:` and `Regression test:`), and `## How to see it`. Copy the template in step 1 and fill in these sections before opening the PR.
+
+1. Copy `.github/CODEOWNERS`, `.github/pull_request_template.md`, `scripts/changelog.py`, `changes/README.md`, `docs/specs/` and edit the placeholders.
 2. Copy `ci.yml`, rename jobs to your check names, point the shards at your test layout.
 3. Run `bash .github/scripts/setup-branch-protection.sh --check` (read-only), then without `--check` from an
    admin account to switch on branch protection and the required checks.
