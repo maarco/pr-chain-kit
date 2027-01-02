@@ -15,9 +15,9 @@ class NoCompleteSuite(unittest.TestCase):
         self.assertEqual(found, [])
 
     def test_the_search_finds_the_commands_it_is_for(self):
-        for command in ("npx vitest run", "npx vitest", "npx vitest run --coverage", "npm test", "npm run test", "pytest -q", "{{PY}} -m pytest -q"):
+        for command in ("npx vitest run", "npx vitest", "npx vitest run --coverage", "npm test", "npm run test", "npm test | tail-20", "pytest -q", "{{PY}} -m pytest -q"):
             self.assertTrue(COMPLETE.search(f"run `{command}` now"), command)
-        for command in ("npx vitest run <test files>", "npx vitest run tests/a.test.ts", "{{PY}} -m pytest -q {{DIR}}/probes/<file>"):
+        for command in ("npx vitest run <test files>", "npx vitest run tests/a.test.ts", "npm test tests/a.test.ts | tail-20", "{{PY}} -m pytest -q {{DIR}}/probes/<file>"):
             self.assertFalse(COMPLETE.search(f"run `{command}` now"), command)
 
     def test_every_stage_that_runs_tests_gets_the_rule(self):
