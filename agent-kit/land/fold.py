@@ -23,12 +23,14 @@ import subprocess
 import sys
 import time
 from contextlib import contextmanager
+from functools import partial
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[2] / "chain"))
 import kit  # noqa: E402
 import config  # noqa: E402
 import github
+import procs  # noqa: E402
 from config import CFG  # noqa: E402
 config.ensure_standalone()
 kit.configure(CFG)
@@ -59,8 +61,9 @@ if LIMIT:
 
 
 def run(*cmd, check=True, merge_output=False, **kw):
-    p = subprocess.run(cmd, cwd=WT, stdout=subprocess.PIPE,
-                       stderr=subprocess.STDOUT if merge_output else subprocess.PIPE, text=True, check=False, **kw)
+    start = partial(subprocess.run, cmd, cwd=WT, stdout=subprocess.PIPE,
+                    stderr=subprocess.STDOUT if merge_output else subprocess.PIPE, text=True, check=False, **kw)
+    p = procs.git_fetch(start) if cmd[:2] == ("git", "fetch") else start()
     if check and p.returncode:
         sys.exit(f"STOP: {' '.join(cmd[:4])}: {(p.stderr or p.stdout)[-600:]}")
     return p
