@@ -22,14 +22,19 @@ class Response:
         self.headers = {"content-type": content_type}
 
 
-scenario = {"responses": [], "errors": []}
+scenario = {"responses": [], "errors": [], "pages": []}
 
 
 class Page:
-    def __init__(self):
+    def __init__(self, theme):
+        self.theme = theme
+        self.events = []
         self.shots = []
         self.reloads = 0
         self.handlers = {}
+
+    def add_init_script(self, script=None, **kwargs):
+        self.events.append(("init", script or kwargs.get("script")))
 
     def on(self, event, callback):
         self.handlers.setdefault(event, []).append(callback)
@@ -43,6 +48,7 @@ class Page:
                 callback(error)
 
     def goto(self, *_args, **_kwargs):
+        self.events.append(("goto", None))
         self._load()
 
     def wait_for_timeout(self, *_args):
@@ -60,12 +66,14 @@ class Page:
 
 
 class Context:
-    def __init__(self, browser):
+    def __init__(self, browser, theme):
         self.browser = browser
+        self.theme = theme
 
     def new_page(self):
-        page = Page()
+        page = Page(self.theme)
         self.browser.pages.append(page)
+        scenario["pages"].append(page)
         return page
 
     def close(self):
@@ -76,8 +84,8 @@ class Browser:
     def __init__(self):
         self.pages = []
 
-    def new_context(self, **_kwargs):
-        return Context(self)
+    def new_context(self, **kwargs):
+        return Context(self, kwargs["color_scheme"])
 
     def close(self):
         pass
@@ -106,6 +114,7 @@ sys.modules["screenshot_quality"] = quality
 
 
 def run_shooter(route, output_dir):
+    scenario["pages"] = []
     sys.argv = ["ui_shoot.py", "--url", "https://example.test", "--routes", route, "--out", output_dir]
     try:
         runpy.run_path(str(Path(__file__).parents[1] / "ui_shoot.py"))
@@ -131,6 +140,12 @@ with tempfile.TemporaryDirectory() as tmp:
     assert "/settings/assets/app.js" in reason, reason
     assert "/settings/providers" in reason, reason
     assert reason in message, message
+    light_pages = [page for page in scenario["pages"] if page.theme == "light"]
+    assert light_pages, "the screenshot runner should capture the light theme"
+    assert all(
+        page.events[:2] == [("init", "document.documentElement.classList.toggle('dark', false)"), ("goto", None)]
+        for page in light_pages
+    ), "the light theme should be applied before page scripts run"
 
 with tempfile.TemporaryDirectory() as tmp:
     scenario["responses"] = []
