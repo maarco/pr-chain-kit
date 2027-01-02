@@ -211,6 +211,16 @@ class CancelledStep(unittest.TestCase):
                 argv = [str(script) if a == "{0}" else a for a in argv]
                 self.assertEqual(subprocess.run(argv, cwd=ROOT, capture_output=True).returncode, code)
 
+    def test_step_pipeline_failure_is_not_masked(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            script = Path(tmp) / "step.sh"
+            script.write_text("false | true\n")
+            shell = re.search(r"^\s+shell: (.+\{0\})$", tests_job(), re.M)
+            argv = shlex.split(shell.group(1) if shell else "bash --noprofile --norc -e -o pipefail {0}")
+            argv = [str(script) if a == "{0}" else a for a in argv]
+            result = subprocess.run(argv, cwd=ROOT, capture_output=True)
+            self.assertEqual(result.returncode, 1, "the step shell masked a failed pipeline command")
+
 
 if __name__ == "__main__":
     unittest.main()
