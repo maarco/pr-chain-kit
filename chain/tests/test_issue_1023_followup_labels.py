@@ -41,7 +41,7 @@ class FollowupLabels(unittest.TestCase):
             kind="pr", number=7, resource=self.resource, generation=claim.record.generation, run_id="run-a",
             snapshot=claim, authority=self.authority, supervisor=None, publisher=Publisher(self.authority, claim))
         self.labels, self.issues, self.comments = {"bug": "d73a4a"}, [], []
-        self.refuse_label = self.refuse_issue = self.lose_issue = None
+        self.refuse_label = self.refuse_issue = self.lose_issue = self.gone_label = None
         self.logs, self.rows = [], []
         for target, name, value in (
             (pc, "WORK", root), (pc, "STOPFILE", root / "STOP"), (pc, "DRY", False), (pc, "SHARED_OWNER", owner),
@@ -90,7 +90,10 @@ class FollowupLabels(unittest.TestCase):
             return answer({"login": "bot"})
         if args[0] == "api" and "/labels/" in args[1]:
             name = args[1].split("/labels/")[1].replace("%2F", "/")
-            return answer({"name": name}) if name in self.labels else answer(code=1, err="gh: Not Found (HTTP 404)")
+            found = name in self.labels
+            if name == self.gone_label:
+                self.labels.pop(name, None)  # somebody deletes it right after this answer
+            return answer({"name": name}) if found else answer(code=1, err="gh: Not Found (HTTP 404)")
         if args[0] == "api" and "/issues" in args[1]:
             return answer([[]])
         raise AssertionError(args)
@@ -120,6 +123,14 @@ class FollowupLabels(unittest.TestCase):
         self.assertEqual(self.file(), "went on")
         self.assertEqual([issue["labels"] for issue in self.issues], [["bug"]])
         self.assertTrue([line for line in self.logs if "priority/p3" in line])
+        self.assertIsNone(self.pending())
+
+    def test_a_label_deleted_after_the_look_does_not_lose_the_issue(self):
+        self.labels["priority/p3"] = "ededed"
+        self.gone_label = "priority/p3"
+        self.assertEqual(self.file(), "went on")
+        self.assertEqual([issue["labels"] for issue in self.issues], [[]])
+        self.assertTrue(self.rows[-1]["ok"])
         self.assertIsNone(self.pending())
 
     def test_a_refused_issue_lets_the_review_go_on(self):
