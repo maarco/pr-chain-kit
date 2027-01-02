@@ -108,6 +108,26 @@ class DeadJobPlace(unittest.TestCase):
         self.authority.read = read
         self.assertFalse(self.reserve(newcomer, focus=1))
 
+    def test_a_heartbeat_before_capacity_commit_keeps_the_place(self):
+        dead = self.claim(DEAD)
+        self.assertTrue(self.reserve(dead, focus=1))
+        self.now += TAKEOVER_MS + 1
+        newcomer = self.claim(NEXT)
+        original = self.authority.store.compare_and_swap
+        raced = False
+
+        def heartbeat_before_cas(updates):
+            nonlocal raced
+            if "refs/heads/pr-chain-state/capacity" in updates and not raced:
+                raced = True
+                self.authority.store.compare_and_swap = original
+                self.authority.heartbeat(dead.record.resource, dead.record.generation, dead.record.run_id)
+                self.authority.store.compare_and_swap = heartbeat_before_cas
+            return original(updates)
+
+        self.authority.store.compare_and_swap = heartbeat_before_cas
+        self.assertFalse(self.reserve(newcomer, focus=1))
+
 
 class DeadJobLog(places.Case):
     def test_the_place_log_says_why_the_place_is_free(self):
