@@ -78,6 +78,6 @@ output line repeats it:
 | `BLOCKED <one-line reason>` | a confirmed P0, P1 or P2 cannot be fixed inside this PR | the script pushes what you did commit, so commit only complete, tested corrections; the next reviewer weighs the rest; twice the same findings in a row sends the PR to RESTING, where the automatic loop will retry it |
 | `BLOCKED POLICY <one-line reason>` | the only fix breaks a project rule (history rewrite, force push), or the PR body declares a hold only its owner can lift | the PR is parked until a person acts |
 
-Mixed result (some fixed, some disputed): commit the fixes, mark every finding with its triage result and explain the disputed ones in the report, end `FIXED`.
+Mixed result (some fixed, some disputed): commit the fixes, give every finding its entry in the report, end `FIXED`.
 Having no GitHub access is never a reason for BLOCKED or BLOCKED POLICY: every GitHub action has a file in the field guide.
 A safety-rule slip of your own (a command run without the scratch `HOME=` prefix and the project section's extra variables) is never a reason either: rerun it correctly and go on.
