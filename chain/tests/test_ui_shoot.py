@@ -16,6 +16,9 @@ class Page:
     def on(self, *_args):
         pass
 
+    def add_init_script(self, *_args, **_kwargs):
+        pass
+
     def goto(self, *_args, **_kwargs):
         pass
 
