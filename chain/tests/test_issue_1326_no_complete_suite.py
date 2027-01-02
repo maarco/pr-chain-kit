@@ -15,7 +15,7 @@ class NoCompleteSuite(unittest.TestCase):
         self.assertEqual(found, [])
 
     def test_the_search_finds_the_commands_it_is_for(self):
-        for command in ("npx vitest run", "npx vitest", "npm test", "npm run test", "pytest -q", "{{PY}} -m pytest -q"):
+        for command in ("npx vitest run", "npx vitest", "npx vitest run --coverage", "npm test", "npm run test", "pytest -q", "{{PY}} -m pytest -q"):
             self.assertTrue(COMPLETE.search(f"run `{command}` now"), command)
         for command in ("npx vitest run <test files>", "npx vitest run tests/a.test.ts", "{{PY}} -m pytest -q {{DIR}}/probes/<file>"):
             self.assertFalse(COMPLETE.search(f"run `{command}` now"), command)
