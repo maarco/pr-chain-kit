@@ -20,8 +20,8 @@ const shown = async (cache, name, reply, response={error: 'stop here'}, empty=fa
   const texts = [], meta = {set textContent(v) { texts.push(v) }, set innerHTML(v) { texts.push(v) }};
   const el = {scrollTop: 0, classList: {add() {}, remove() {}}, offsetWidth: 0};
   const start = html.indexOf('async function ' + name + '('), end = html.indexOf('\nfunction ', start);
-  await new Function('$', 'BoardCache', 'fetch', 'Runs', 'redraws', 'empty', `let listStarted=0,listApplied=0,which='open',sel=7,det={n:7},prs=empty?[]:[1],items=empty?[]:[1];
-    const esc=String,markSeen=()=>{},redraw=()=>{},listHtml=()=>{};listHtml.loaded=true;const detHtml=()=>redraws.push(1);
+  await new Function('$', 'BoardCache', 'fetch', 'Runs', 'redraws', 'empty', `let listStarted=0,listApplied=0,which='open',sel=7,det={n:7},prs=empty?[]:[1],items=empty?[]:[1],detailLoadSequence=0,detailRefreshTimer=null;
+    const esc=String,markSeen=()=>{},redraw=()=>{},listHtml=()=>{},clearDetailRefresh=()=>{detailRefreshTimer=null},scheduleDetailRefresh=()=>{};listHtml.loaded=true;const detHtml=()=>redraws.push(1);
     ${html.slice(start, end)}; return ${name}()`)(id => id === 'meta' ? meta : el, {...cache, prefetch() {}, ...(reply || {})},
     async () => ({json: async () => response}), {load() {}}, shown.redraws = [], empty);
   return texts };
