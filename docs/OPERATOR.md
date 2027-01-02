@@ -128,7 +128,8 @@ budgets, or approve merges, and a cross-repository audit log, are future work.
    the screenshots are posted on the PR and it waits for a person (`AWAIT-HUMAN`). The comment lists the image count and widths from the PNG headers and shows any `Not shot:` states as `Not shown:` below the images. A retry at the same
    head keeps the existing gate comment if it still exists; a deleted comment is replaced. A GitHub rate-limit
    error during `resume` leaves the waiting state in place for the next pass. Comments, reviews and inline
-   comments containing `<!-- agent-note -->` are ignored as agent notes. If a fixer disputes human feedback
+   comments containing `<!-- agent-note -->` are ignored as agent notes. Before new screenshots are posted after a
+   re-review, comments since the prior gate are checked again and sent to the fixer. If a fixer disputes human feedback
    without a commit, the PR returns to `AWAIT-HUMAN`; the disputed comments are not sent again, while new
    feedback and approval can still proceed.
    The kit's `pr-chain.toml` uses `examples/kit_ui_stack.py`: it starts this checkout's Board against a

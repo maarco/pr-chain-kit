@@ -759,6 +759,8 @@ def agent_fix(ctx, args):
     if new_head is None:
         ctx.why = f"fixer produced nothing usable: {note}"
         return "nothing"
+    if ctx.src == "human feedback" and new_head != ctx.head:
+        pc.dismiss_human_feedback(pr, ctx.vp)
     if ctx.src == "review replaced by red CI" and getattr(ctx, "foreign_ci", None) and new_head != ctx.head:
         pc.set_state(pr, foreign_ci_fix={"head": new_head, "jobs": ctx.foreign_ci})
     ctx.head = new_head  # the round cap can end the run right here, and the claim is parked at this head (#763)
@@ -927,6 +929,14 @@ def human_gate(ctx, args):
     if ctx.dep and ctx.dep.needs_human:
         ctx.ended = ctx.pc.dependency_human_gate(ctx.pr, ctx.head, ctx.dep, ctx.summary_vp or ctx.vp, ctx.a)
     elif ctx.ui and not ctx.a.vision_ok:
+        state_path = ctx.pc.state_path(ctx.pr)
+        if state_path.exists():
+            saved = json.loads(state_path.read_text())
+            if saved.get("gate_at") and saved.get("gate_head"):
+                signal, notes = ctx.pc.human_signal(ctx.pr, saved)
+                if signal == "feedback":
+                    ctx.seed = Path(ctx.pc.prepare_shared_human_seed(ctx.pr, {**saved, "gate_head": ctx.head}, notes))
+                    return "feedback"
         ctx.ended = ctx.pc.human_gate(ctx.pr, ctx.head, ctx.ui_vp, ctx.a)  # screenshots on the PR; it parks the PR itself
     else:
         ctx.ended = ctx.pc.dependency_human_gate(ctx.pr, ctx.head, ctx.dep, ctx.summary_vp or ctx.vp, ctx.a)
