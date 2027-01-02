@@ -53,9 +53,11 @@ def load_ledger(path):
     """(rows, bad_lines). A torn or hand-edited line is counted, never fatal."""
     rows, bad = [], 0
     p = Path(path)
-    if not p.exists():
+    try:
+        fh = open(p, encoding="utf-8", errors="replace")
+    except FileNotFoundError:
         return rows, bad
-    with open(p, encoding="utf-8", errors="replace") as fh:
+    with fh:
         for line in fh:
             line = line.strip()
             if not line:
@@ -491,7 +493,12 @@ def run(work, *, as_json=False, since_days=None, checkout=None, branch="main", u
         if since_days * DAY <= now + 62135596800 - 32 * DAY:
             since = now - since_days * DAY
     out = out or sys.stdout
-    rows, bad = load_ledger(Path(work, "ledger.jsonl"))
+    try:
+        rows, bad = load_ledger(Path(work, "ledger.jsonl"))
+    except OSError as exc:
+        reason = exc.strerror or "read failed"
+        print(f"error: ledger.jsonl is not a readable file: {reason}", file=sys.stderr)
+        return 2
     if export:
         project = project_rows(rows, since=since)
         if export == "csv":

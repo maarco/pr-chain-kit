@@ -326,6 +326,8 @@ pr-chain janitor              # preview cleanup of finished worktrees; --apply r
 pr-chain path                 # where the kit's own files live
 ```
 
+If the work directory cannot be accessed or `ledger.jsonl` cannot be read as a file (for example, when it is a directory), the report writes an error to stderr and exits with status 2.
+
 The loop refreshes the board's read-only diagnostic snapshot every five minutes. The Problems section shows its age,
 hides old waiting-for-person findings while the snapshot is stale, and reports when the last refresh failed. When the
 open-PR list is unavailable, incomplete, refreshing, stale, failed, or unknown, recent waiting-for-person findings are
