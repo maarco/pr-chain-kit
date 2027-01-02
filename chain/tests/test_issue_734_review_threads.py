@@ -109,6 +109,28 @@ def test_plan_unavailable_branch_rules_falls_back_to_classic_protection():
     print("plan-unavailable rules API falls back to classic protection")
 
 
+def test_active_branch_rules_are_paginated():
+    first_page = [{"type": "required_status_checks", "parameters": {}} for _ in range(30)]
+    second_page = [{"type": "pull_request", "parameters": {"required_review_thread_resolution": True}}]
+    calls = []
+
+    def api(*args):
+        calls.append(args)
+        path = args[1]
+        if "/rules/branches/" in path:
+            page = next((arg for arg in args if arg.startswith("page=")), "page=1")
+            return second_page if page == "page=2" else first_page
+        if path.endswith("/protection"):
+            return {}
+        raise AssertionError(args)
+
+    with patch.object(pc, "gh_json", api):
+        assert pc.conversation_resolution_required("main") is True
+    rule_calls = [args for args in calls if "/rules/branches/" in args[1]]
+    assert len(rule_calls) == 2 and any("page=2" in args for args in rule_calls), rule_calls
+    print("active branch rules are read across REST pages")
+
+
 def test_all_bot_comments_are_paginated_before_resolution():
     import chain_steps
 
