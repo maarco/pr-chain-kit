@@ -3693,8 +3693,12 @@ def fold_resource_error(output):
         r"|(?:E[ \t]+)?(?:OSError|IOError):[ \t]*\[Errno (?:28|122)\][^\n]*)$", output))
 
 
+CHECK_SLOT_WAIT = 7200  # accumulated seconds a fold may wait for the host's check slot (#1304)
+
+
 def fold_timeout():
-    """Outer timeout for fold.py: never cut short configured [[merge_checks]] timeouts plus git overhead."""
+    """Limit for fold.py's own work: never cut short configured [[merge_checks]] timeouts plus git overhead. fold.py keeps
+    this clock itself, because only it knows how long it waited for a check slot."""
     checks = getattr(CFG, "merge_checks", None) or []
     if not checks:
         return 900
@@ -3792,9 +3796,12 @@ def fold(pr, info, *, force=False):
     with open(lock, "a") as lk:  # this PR's worktree only; fold.py's host check slots limit the checks (#496, #779)
         fcntl.flock(lk, fcntl.LOCK_EX)
         heal_train(train)
-        env = dict(os.environ, KIT_TRAIN=str(train), PR_CHAIN_KNOWN_SLOW=json.dumps(fold_known_slow()))
+        limit = fold_timeout()
+        env = dict(os.environ, KIT_TRAIN=str(train), PR_CHAIN_FOLD_LIMIT=str(limit),
+                   PR_CHAIN_FOLD_SLOT_WAIT_LIMIT=str(CHECK_SLOT_WAIT),
+                   PR_CHAIN_KNOWN_SLOW=json.dumps(fold_known_slow()))
         p = sh(sys.executable, str(ROOT / "agent-kit" / "land" / "fold.py"), str(pr), "--push",
-               timeout=fold_timeout(), env=env)
+               timeout=limit + CHECK_SLOT_WAIT, env=env)
         if p.returncode == 0:
             record_fold_flakes(pr, p.stdout)
     ledger(pr=pr, stage="fold", rc=p.returncode, tail=(p.stdout + p.stderr)[-300:])
@@ -6379,11 +6386,14 @@ def preflight_issue(n, a, directory, main, *, model_role="review"):
     )
 
 
-def worktree_untouched(path, base):
-    """Whether this folder still is exactly `base`: no commit on it, no changed or new file. False when it is no worktree."""
-    return (path / ".git").exists() and (
-        sh("git", "-C", str(path), "rev-parse", "HEAD", check=True).stdout.strip() == base
-        and not sh("git", "-C", str(path), "status", "--porcelain", "--ignored", check=True).stdout.strip())
+def worktree_untouched(path, base, main):
+    """Whether this folder holds no work: no commit beyond `base` or `main`, no changed or new file. False when it is no
+    worktree."""
+    if not (path / ".git").exists():
+        return False
+    head = sh("git", "-C", str(path), "rev-parse", "HEAD", check=True).stdout.strip()
+    return (head == base or not sh("git", "-C", str(path), "merge-base", "--is-ancestor", head, main).returncode) and not sh(
+        "git", "-C", str(path), "status", "--porcelain", "--ignored", check=True).stdout.strip()
 
 
 def build_issue(n, a, *, restore_worktree=None, restore_state=None):
@@ -6425,7 +6435,10 @@ def build_issue(n, a, *, restore_worktree=None, restore_state=None):
     owned_ref = str(getattr(owner.snapshot.record, "owned_branch_ref", None) or "")
     remote_branch = sh("git", "-C", str(CHECKOUT), "ls-remote", "--heads", "origin",
                        owned_ref.removeprefix("refs/heads/")).stdout.strip() if owned_ref else ""
-    if main != remote_main and not remote_branch and (restored_path is None or worktree_untouched(restored_path, main)):
+    # A postponed try leaves a folder from its own main beside the base of an earlier try, or no base (#1314).
+    stands_on = main if restored_path is None else sh("git", "-C", str(restored_path), "rev-parse", "HEAD").stdout.strip()
+    if {main, stands_on} != {remote_main} and not remote_branch and (
+            restored_path is None or worktree_untouched(restored_path, main, remote_main)):
         # Nothing was built on the saved base, so nothing ties the build to it. Kept, it made every later try fail (#840).
         if restored_path is not None:
             drop_wt(restored_path)
@@ -6503,7 +6516,7 @@ def build_issue(n, a, *, restore_worktree=None, restore_state=None):
         issue_set(n, budget=selected)
         if not state_existed and not ledger_existed:
             ledger(stage="budget-plan", pr=f"i{n}")
-    restored_work = restored_path is not None and not worktree_untouched(wt, main)
+    restored_work = restored_path is not None and not worktree_untouched(wt, main, remote_main)
     preflight_settings = (config.SHARED_CONFIG.get("workflow", {}).get("nodes", {})
                           .get("shared_build", {}).get("settings", {}).get("preflight", {}))
     if not restored_work and preflight_settings.get("enabled", True):
