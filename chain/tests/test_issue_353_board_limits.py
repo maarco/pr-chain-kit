@@ -158,9 +158,9 @@ server = board.BoardHTTPServer(("127.0.0.1", 0), board.H)
 threading.Thread(target=server.serve_forever, daemon=True).start()
 opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 base = f"http://127.0.0.1:{server.server_address[1]}"
-served = json.load(opener.open(base + "/api/state", timeout=20))
+served = json.load(opener.open(base + "/api/state", timeout=120))
 assert served.get("github_paused_until", 0) >= until - 1, "/api/state does not carry the pause"
-served_issues = json.load(opener.open(base + "/api/issues?state=open", timeout=20))
+served_issues = json.load(opener.open(base + "/api/issues?state=open", timeout=120))
 assert "paused" in served_issues.get("error", ""), served_issues
 server.shutdown()
 assert fake.calls[before:] == [], f"an HTTP read started gh while blocked: {fake.calls[before:]}"

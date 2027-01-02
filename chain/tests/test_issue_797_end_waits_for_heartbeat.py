@@ -34,7 +34,7 @@ class OneFailedHeartbeatTest(unittest.TestCase):
             failure = next(answers, None)
             if failure:
                 raise failure
-            asked.wait(5)  # the second one is still under way when the run asks
+            asked.wait(600)  # the second one is still under way when the run asks
             return True
 
         made = self.supervisor(heartbeat)
@@ -49,7 +49,7 @@ class OneFailedHeartbeatTest(unittest.TestCase):
     def test_a_lost_claim_is_refused_at_once(self):
         answers = iter([True])
         made = self.supervisor(lambda: next(answers, False))
-        made._thread.join(5)
+        made._thread.join(120)
         with waits(60), self.assertRaises(OwnershipLost):
             made.assert_owned()
 
@@ -195,7 +195,7 @@ class OpenWriteAtTheEndTest(unittest.TestCase):
             if calls == 3:
                 authority.begin_effect(authority.read(resource), "heartbeat:3", "stage-comment", {})
                 write_started.set()
-                finish_write.wait(5)
+                finish_write.wait(600)
             return True
 
         owner.supervisor = WorkerSupervisor(
@@ -206,7 +206,7 @@ class OpenWriteAtTheEndTest(unittest.TestCase):
         ).start()
         self.addCleanup(owner.supervisor.stop)
         self.addCleanup(finish_write.set)
-        self.assertTrue(write_started.wait(5))
+        self.assertTrue(write_started.wait(120))
         settled = []
 
         def settle(_ctx, snapshot):

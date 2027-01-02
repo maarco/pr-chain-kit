@@ -6,7 +6,9 @@ name: nightly release
 # pr_chain_kit/__init__.py; only the tag is pushed. PyPI is not part of the nightly.
 on:
   schedule:
-    - cron: "0 9 * * *"  # 02:00 Mountain standard time
+    - cron: "23 7 * * *"  # Staggered off the hour to reduce start delays.
+    - cron: "23 8 * * *"
+    - cron: "23 9 * * *"
   workflow_dispatch:
 
 permissions:
@@ -23,18 +25,42 @@ jobs:
     outputs:
       skip: ${{ steps.plan.outputs.skip }}
       tag: ${{ steps.plan.outputs.tag }}
+      release_published_at: ${{ steps.plan.outputs.release_published_at }}
+      release_metadata_loaded: ${{ steps.plan.outputs.release_metadata_loaded }}
     steps:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
       - id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
+          # GitHub release metadata carries the publication time for lightweight tags.
+          python3 chain/nightly_release.py plan > initial-plan.json
+          release_published_at=""
+          release_metadata_loaded=0
+          if [ "$GITHUB_EVENT_NAME" = "schedule" ]; then
+            release_metadata_loaded=1
+            release_tag=$(python3 -c 'import json; p = json.load(open("initial-plan.json")); print(p.get("previous") or (p.get("tag", "") if p.get("skip") else ""))')
+            if [ -n "$release_tag" ]; then
+              release_published_at=$(gh release list --limit 1000 --json tagName,publishedAt --jq ".[] | select(.tagName == \"$release_tag\") | .publishedAt")
+            fi
+            if [ -n "$release_published_at" ] && [ "$release_published_at" != "null" ]; then
+              export PR_CHAIN_RELEASE_PUBLISHED_AT="$release_published_at"
+            else
+              release_published_at=""
+            fi
+          fi
+          export PR_CHAIN_RELEASE_PUBLISHED_AT="$release_published_at"
+          export PR_CHAIN_RELEASE_METADATA_LOADED="$release_metadata_loaded"
           python3 chain/nightly_release.py plan > plan.json
           python3 - <<'EOF' >> "$GITHUB_OUTPUT"
-          import json, sys
+          import json, os, sys
           p = json.load(open("plan.json"))
           print("skip=" + str(p["skip"]).lower())
           print("tag=" + p.get("tag", ""))
+          print("release_published_at=" + os.environ.get("PR_CHAIN_RELEASE_PUBLISHED_AT", ""))
+          print("release_metadata_loaded=" + os.environ["PR_CHAIN_RELEASE_METADATA_LOADED"])
           print(("Skipped: " + p["why"]) if p["skip"] else f"Releasing {p['tag']} (previous {p.get('previous') or 'none'})", file=sys.stderr)
           EOF
 
@@ -54,6 +80,9 @@ jobs:
           fetch-depth: 0
       - uses: astral-sh/setup-uv@v5
       - name: Release commit and tag
+        env:
+          PR_CHAIN_RELEASE_PUBLISHED_AT: ${{ needs.plan.outputs.release_published_at }}
+          PR_CHAIN_RELEASE_METADATA_LOADED: ${{ needs.plan.outputs.release_metadata_loaded }}
         run: |
           python3 chain/nightly_release.py prepare > plan.json
           tag=$(python3 -c "import json; print(json.load(open('plan.json'))['tag'])")

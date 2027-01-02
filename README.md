@@ -29,6 +29,27 @@ Use `pr-chain issue <n>` to build one issue directly or `pr-chain scout` to scou
 
 ## Setup
 
+### Guided setup
+
+Open your repository in Claude Code (2.1.275 or later) and type:
+
+```text
+/plugin install pr-chain --marketplace maarco/pr-chain-kit
+/pr-chain:setup
+```
+
+The agent checks the requirements, installs the command, detects your repository, asks only what it cannot detect,
+writes the configuration, puts any missing repository files in a pull request, and stops after a dry run. Nothing is
+merged until you say so.
+
+With Codex or another agent, give it this instruction:
+
+```text
+Read https://raw.githubusercontent.com/maarco/pr-chain-kit/main/plugin/skills/setup/SKILL.md and follow it to set up pr-chain on this repository.
+```
+
+The manual steps follow.
+
 ### 1. Prepare the target repository and accounts
 
 Choose the GitHub repository whose PRs the chain will manage and a local clone of it. You need Python 3.14+, Git,
@@ -212,6 +233,9 @@ an approved PR's branch is left alone:
    when the same head is red a second time.
 6. A PR that clashes with main, or whose base is older than the limit, takes main through the chain. A PR that clashes
    only with another ready PR (or is stacked on another branch) waits; `batch.json` in the work folder lists it as held.
+7. A green batch waits while an open same-repository `release/*` PR has been updated in the last 24 hours. The batch
+   PR gets a comment with the reason, and `resume` checks again. A release PR merge or close resumes the batch; so
+   does 24 hours without a release PR update. Fork release branches do not hold batches.
 
 While a PR waits, `<work>/exclude.txt` keeps it out of batches (it stays `BATCH-READY`). A hold or blocking label, a
 removed human-approval label, a draft or a withdrawn review ends it `NEEDS-PERSON`. Either one closes an open batch
@@ -224,6 +248,7 @@ Known limit: if main moves faster than one batch's CI takes, batches keep restar
 | `mode` | `"pr"` | `"pr"` lands each PR on its own; `"batch"` lands them together |
 | `max_base_age_hours` | `48` | a PR whose merge-base with main is older than this takes main once |
 | `merge_bot_wait_seconds` | `0` | both modes: seconds a merge bot of the repository gets to merge an approved PR before pr-chain does (up to 900) |
+| `merge_confirm_wait_seconds` | `30` | seconds to retry checking that a confirmed merge commit reached the base branch (0 to 300) |
 | `batch_branch_prefix` | `"merge-flow/batch"` | the batch branch is `<prefix>-<UTC yyyymmdd-HHMMSS>` |
 
 The account that opens the batch PR (your default `gh` login) must differ from its approver
@@ -247,7 +272,10 @@ docs/                OPERATOR.md (running it), RUNNERS.md (stage runners), desig
 changes/             issue-specific added, changed, or fixed fragments folded into the generated changelog
 examples/            kit_ui_stack.py, the template's example [ui] stack script
 tests/               browser proof scripts (.mjs) for board behavior
+proofs/              issue-specific screenshots and visual verification artifacts
 .github/             the tests of every pull request, the nightly release and the release workflow
+.claude-plugin/      marketplace.json
+plugin/              plugin/.claude-plugin/plugin.json, plugin/skills/setup/SKILL.md
 ```
 
 ## Tests

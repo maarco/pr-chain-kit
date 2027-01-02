@@ -19,6 +19,7 @@ import ipaddress
 import logging
 import os
 import re
+import secrets
 import shutil
 import stat
 import subprocess
@@ -208,6 +209,15 @@ class Cfg:
         tools = data.get("tools", {})
         self.runner = dict(data.get("runner", {}))  # opt-in stage execution away from the controller
         land = data.get("land", {})
+        issues = data.get("issues", {})
+        if not isinstance(issues, dict):
+            raise SystemExit("pr-chain.toml [issues] must be a table")
+        branch_days = issues.get("branch_without_pr_days", 3)
+        if not shared_config.is_finite_number(branch_days) or branch_days < 0:
+            raise SystemExit(
+                f"pr-chain.toml [issues] branch_without_pr_days = {branch_days!r}: it must be a finite number, 0 or more"
+            )
+        self.issue_branch_hold_days = float(branch_days)
         self.board_actions = board.get("actions", []) if isinstance(board, dict) else []
         compute = data.get("compute", {})
         self.limits = dict(data.get("limits", {}))  # overrides flow.json limits.<name>.value, e.g. prs_at_once = 12
@@ -306,6 +316,10 @@ class Cfg:
         if not shared_config.is_finite_number(turn) or not 0 <= turn <= 900:  # the landing script itself is stopped after 1500 s
             raise SystemExit(f"settings [land] merge_bot_wait_seconds = {turn!r}: it must be a number from 0 to 900")
         self.merge_bot_wait_seconds = float(turn)
+        confirm_wait = land.get("merge_confirm_wait_seconds", 30)
+        if not shared_config.is_finite_number(confirm_wait) or not 0 <= confirm_wait <= 300:
+            raise SystemExit(f"settings [land] merge_confirm_wait_seconds = {confirm_wait!r}: it must be a number from 0 to 300")
+        self.merge_confirm_wait_seconds = float(confirm_wait)
         self.batch_branch_prefix = str(land.get("batch_branch_prefix") or "merge-flow/batch")
         # only a value from the file is checked: loading the defaults needs no git
         if land.get("batch_branch_prefix") and subprocess.run(
@@ -734,7 +748,32 @@ def make_stage_home(profile=None):
         return None
     base = Path(CFG.work) / "stage-home"
     base.mkdir(parents=True, exist_ok=True)
-    return Path(tempfile.mkdtemp(prefix="stage-", dir=base))
+    if base.is_symlink():
+        raise RuntimeError("stage HOME base must not be a symlink")
+    base_fd = os.open(base, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        opened_base = os.fstat(base_fd)
+        work = Path(CFG.work).resolve()
+        for _ in range(100):
+            name = f"stage-{secrets.token_hex(8)}"
+            try:
+                os.mkdir(name, 0o700, dir_fd=base_fd)
+            except FileExistsError:
+                continue
+            home = base / name
+            try:
+                current_base = base.lstat()
+                if (opened_base.st_dev, opened_base.st_ino) != (current_base.st_dev, current_base.st_ino):
+                    raise RuntimeError("stage HOME base changed during creation")
+                if not home.resolve().is_relative_to(work):
+                    raise RuntimeError("stage HOME base must not escape the work folder")
+            except BaseException:
+                os.rmdir(name, dir_fd=base_fd)
+                raise
+            return home
+        raise FileExistsError("could not create a unique stage HOME")
+    finally:
+        os.close(base_fd)
 
 
 def remove_stage_home(path) -> None:

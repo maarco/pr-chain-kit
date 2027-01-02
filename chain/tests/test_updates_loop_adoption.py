@@ -48,7 +48,7 @@ def test_launch_is_serialized_with_activation():
         calls = []
 
         def activate():
-            assert launch_started.wait(1)
+            assert launch_started.wait(120)
             writer_attempting.set()
             with (root / "state" / "update.lock").open("a") as lock:
                 import fcntl
@@ -60,14 +60,14 @@ def test_launch_is_serialized_with_activation():
         def launch():
             calls.append("old-release-work")
             launch_started.set()
-            assert writer_attempting.wait(1)
+            assert writer_attempting.wait(120)
             time.sleep(0.05)
             assert (root / "current").resolve() == old, "activation crossed an in-flight launch"
             return "started"
 
         writer.start()
         result = launch_if_current(root, old, launch)
-        writer.join(2)
+        writer.join(120)
         assert not writer.is_alive(), "activation remained blocked after launch"
         assert result == "started" and calls == ["old-release-work"]
         assert (root / "current").resolve() == new

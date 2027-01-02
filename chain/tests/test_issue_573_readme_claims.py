@@ -123,15 +123,15 @@ class ReadmeClaims(unittest.TestCase):
 
     def test_the_merge_defaults_are_the_ones_of_the_code(self):
         table = dict(re.findall(
-            r"^\| `(mode|max_base_age_hours|merge_bot_wait_seconds|batch_branch_prefix)` \| `([^`]+)` \|",
+            r"^\| `(mode|max_base_age_hours|merge_bot_wait_seconds|merge_confirm_wait_seconds|batch_branch_prefix)` \| `([^`]+)` \|",
             README,
             re.MULTILINE,
         ))
         script = "import json, config; c = config.CFG; print(json.dumps([c.land_mode, c.max_base_age_hours, " \
-                 "c.merge_bot_wait_seconds, c.batch_branch_prefix]))"
+                 "c.merge_bot_wait_seconds, c.merge_confirm_wait_seconds, c.batch_branch_prefix]))"
         env = {**os.environ, "PR_CHAIN_CONFIG": fixture_config.path(), "PYTHONPATH": str(ROOT / "chain")}
         said = subprocess.run([sys.executable, "-B", "-c", script], env=env, text=True, capture_output=True, check=True).stdout
-        keys = ("mode", "max_base_age_hours", "merge_bot_wait_seconds", "batch_branch_prefix")
+        keys = ("mode", "max_base_age_hours", "merge_bot_wait_seconds", "merge_confirm_wait_seconds", "batch_branch_prefix")
         self.assertEqual([json.loads(table[key]) for key in keys], json.loads(said))
 
 

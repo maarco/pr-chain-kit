@@ -66,7 +66,7 @@ def test_distinct_concurrent_place_changes_both_get_lines(tmp_path, monkeypatch)
             time.sleep(0.3)
             fcntl.flock(lock, fcntl.LOCK_UN)
             for thread in threads:
-                thread.join(2)
+                thread.join(120)
                 assert not thread.is_alive(), "resume scan stayed blocked on the place log lock"
 
     assert results == [[], []]

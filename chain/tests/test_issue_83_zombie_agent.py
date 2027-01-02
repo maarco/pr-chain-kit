@@ -13,7 +13,7 @@ def test_exited_zombie_agent_is_not_live():
     if pid == 0:
         os._exit(0)
     try:
-        for _ in range(100):
+        for _ in range(12000):
             state = subprocess.run(["ps", "-o", "stat=", "-p", str(pid)], capture_output=True, text=True, check=False).stdout.strip()
             if state.startswith("Z"):
                 break

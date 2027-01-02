@@ -8,7 +8,7 @@ import re
 import shlex
 import subprocess
 import time
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 
 
 def _git(repo: Path, *args: str, check: bool = True) -> str:
@@ -54,14 +54,26 @@ def _result(output: str) -> dict:
         if not isinstance(record, dict):
             continue
         if record.get("type") in ("result", "turn.completed"):
-            usage = record.get("usage") or record.get("total_token_usage") or {}
+            usage = record.get("usage")
+            if not isinstance(usage, dict) or not usage:
+                usage = record.get("total_token_usage")
+            if not isinstance(usage, dict):
+                usage = {}
             tokens = record.get("total_tokens")
-            if tokens is None:
+            if not isinstance(tokens, int) or isinstance(tokens, bool):
                 tokens = usage.get("total_tokens")
+            if not isinstance(tokens, int) or isinstance(tokens, bool):
+                tokens = None
             fields = ("input_tokens", "output_tokens", "cache_creation_input_tokens", "cache_read_input_tokens")
-            if tokens is None and any(usage.get(k) is not None for k in fields):
-                tokens = sum(usage.get(k, 0) or 0 for k in fields)
-            return {"cost": record.get("total_cost_usd"), "tokens": tokens}
+            metric_values = tuple(usage.get(k) for k in fields)
+            if (tokens is None and any(value is not None for value in metric_values)
+                    and all(value is None or (isinstance(value, int) and not isinstance(value, bool))
+                            for value in metric_values)):
+                tokens = sum(value or 0 for value in metric_values)
+            cost = record.get("total_cost_usd")
+            if not isinstance(cost, (int, float)) or isinstance(cost, bool):
+                cost = None
+            return {"cost": cost, "tokens": tokens}
     return {"cost": None, "tokens": None}
 
 
@@ -81,6 +93,9 @@ def run(*, repo: Path, worktree_root: Path, work: Path, issue: int, brief: Path,
         commands: list[str], spend_limit: float, command_file: Path | None = None) -> int:
     if len(set(commands)) != len(commands) or len(commands) < 2:
         raise ValueError("provide at least two different --command values")
+    if any(isinstance(name, str) and
+           ("/" in name or "\\" in name or PureWindowsPath(name).drive) for name in commands):
+        raise ValueError("comparison command names cannot contain path separators or drive prefixes")
     if not math.isfinite(spend_limit) or spend_limit <= 0:
         raise ValueError("--spend-limit must be a finite number greater than zero")
     if issue <= 0:

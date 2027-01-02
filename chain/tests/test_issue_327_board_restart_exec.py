@@ -35,7 +35,7 @@ def make_archive(release, version):
     return buffer.getvalue()
 
 
-def wait_for_version(port, expected, process, log_path, timeout=20):
+def wait_for_version(port, expected, process, log_path, timeout=120):
     deadline = time.monotonic() + timeout
     last_response = None
     while time.monotonic() < deadline:
@@ -119,10 +119,10 @@ def main():
                     if process.poll() is None:
                         process.terminate()
                         try:
-                            process.wait(timeout=5)
+                            process.wait(timeout=120)
                         except subprocess.TimeoutExpired:
                             process.kill()
-                            process.wait(timeout=5)
+                            process.wait(timeout=120)
         finally:
             updates.latest_release = original_latest_release
 

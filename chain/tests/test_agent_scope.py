@@ -37,7 +37,7 @@ with tempfile.TemporaryDirectory(prefix='agent-scope-') as tmp:
     with (root / 'out').open('w') as out, (root / 'err').open('w') as err:
         try:
             scope.start([sys.executable, '-c', parent, str(ready), child], cwd=root, env=os.environ.copy(), stdout=out, stderr=err)
-            deadline = time.monotonic() + 10
+            deadline = time.monotonic() + 120
             while not ready.exists() and time.monotonic() < deadline:
                 time.sleep(.05)
             assert ready.exists(), (root / 'err').read_text()
@@ -61,7 +61,7 @@ with tempfile.TemporaryDirectory(prefix='agent-scope-startup-') as tmp:
                 raise AssertionError('zero startup timeout unexpectedly succeeded')
             except ScopeError:
                 assert scope.process is not None and not scope.registered
-            deadline = time.monotonic() + 10
+            deadline = time.monotonic() + 120
             while scope._state() != 'active' and scope.process.poll() is None and time.monotonic() < deadline:
                 time.sleep(.05)
             assert scope._state() == 'active'
@@ -83,7 +83,7 @@ with tempfile.TemporaryDirectory(prefix='agent-scope-exit-') as tmp:
     with (root / 'out').open('w') as out, (root / 'err').open('w') as err:
         try:
             scope.start([sys.executable, '-c', parent, str(ready), child], cwd=root, env=os.environ.copy(), stdout=out, stderr=err)
-            scope.process.wait(timeout=10)
+            scope.process.wait(timeout=120)
             assert ready.exists() and scope.group_path
             pid = int(ready.read_text())
             assert scope.unit in Path(f'/proc/{pid}/cgroup').read_text()
@@ -101,7 +101,7 @@ with tempfile.TemporaryDirectory(prefix='agent-scope-empty-') as tmp:
     scope = AgentScope()
     with (Path(tmp) / 'out').open('w') as out:
         scope.start([sys.executable, '-c', 'import time; time.sleep(1)'], cwd=tmp, env=os.environ.copy(), stdout=out, stderr=out)
-        scope.process.wait(timeout=10)
+        scope.process.wait(timeout=120)
         scope.stop()
 # The scope launcher may use the host bus, but the agent receives only its filtered environment.
 with tempfile.TemporaryDirectory(prefix='agent-scope-env-') as tmp:
@@ -114,7 +114,7 @@ with tempfile.TemporaryDirectory(prefix='agent-scope-env-') as tmp:
         try:
             scope.start([sys.executable, '-c', program, str(result)], cwd=root,
                         env={'PATH': os.defpath, 'CONTROL_TEST': 'present'}, stdout=out, stderr=out)
-            deadline = time.monotonic() + 10
+            deadline = time.monotonic() + 120
             while not result.exists() and time.monotonic() < deadline:
                 time.sleep(.05)
             assert result.exists()

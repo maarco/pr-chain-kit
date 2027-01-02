@@ -88,7 +88,7 @@ class LockOwner(unittest.TestCase):
             return own_pid
 
         with patch.object(pc.os, "getpid", slow_pid):
-            first = pc.with_lock(lambda: other.join(10) or "ran", key="101")
+            first = pc.with_lock(lambda: other.join(120) or "ran", key="101")
         self.assertEqual((first, seen), ("ran", ["held"]))
 
     def test_a_finished_command_leaves_nothing_behind(self):

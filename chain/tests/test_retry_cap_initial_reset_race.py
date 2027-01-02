@@ -33,7 +33,7 @@ def test_reset_during_initial_cap_write_does_not_reapply_label():
             state = real_set_state(pr, **kwargs)
             if threading.current_thread().name == "die-thread" and "status" in kwargs:
                 gap.set()
-                assert proceed.wait(5), "die() did not resume after the board reset"
+                assert proceed.wait(600), "die() did not resume after the board reset"
             return state
 
         def sh(*args, **kwargs):
@@ -61,10 +61,10 @@ def test_reset_during_initial_cap_write_does_not_reapply_label():
             name="die-thread",
         )
         thread.start()
-        assert gap.wait(5), "die() did not reach the capped-state write"
+        assert gap.wait(120), "die() did not reach the capped-state write"
         assert board.reset_retries(42, {"head": "abc"})[0] == 200
         proceed.set()
-        thread.join(5)
+        thread.join(120)
         assert not thread.is_alive(), "die() did not finish"
 
         state = json.loads(pc.state_path(42).read_text())

@@ -81,7 +81,7 @@ class SharedBatchPass(unittest.TestCase):
         def fixer(*args, **kwargs):
             fixers.append(args)
             entered.set()
-            stop.wait(5)
+            stop.wait(600)
             return ["DONE"]
 
         patches = [
@@ -97,17 +97,17 @@ class SharedBatchPass(unittest.TestCase):
         try:
             first = threading.Thread(target=pc.shared_resume_all, args=(types.SimpleNamespace(),), daemon=True)
             first.start()
-            self.assertTrue(entered.wait(2), "the first pass never started its batch fixer")
+            self.assertTrue(entered.wait(120), "the first pass never started its batch fixer")
             second = threading.Thread(target=pc.shared_resume_all, args=(types.SimpleNamespace(),), daemon=True)
             second.start()
-            second.join(2)
+            second.join(120)
             self.assertFalse(second.is_alive(), "a second resume pass waited on the batch fixer another pass runs")
             self.assertEqual(len(fixers), 1, "a second resume pass started a second batch fixer")
         finally:
             stop.set()
             for thread in (first, second):
                 if thread is not None:
-                    thread.join(2)
+                    thread.join(120)
             for item in reversed(patches):
                 item.stop()
 

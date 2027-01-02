@@ -166,8 +166,10 @@ def parse_init(args):
     ap.add_argument("--ui", choices=("on", "off"), help="screenshot review of UI changes")
     ap.add_argument("--shared", action="store_true", help=argparse.SUPPRESS)  # old spelling of DIR
     opts = ap.parse_args(args)
-    if opts.default_branch is not None and output("git", "check-ref-format", "--branch", opts.default_branch) != opts.default_branch:
-        ap.error("--default-branch must be a valid Git branch name")
+    if opts.default_branch is not None:
+        branch_ref = f"refs/heads/{opts.default_branch}"
+        if output("git", "check-ref-format", "--normalize", branch_ref) != branch_ref:
+            ap.error("--default-branch must be a valid Git branch name")
     if opts.shared and not opts.directory:
         ap.error("--shared needs a folder")
     return opts
@@ -353,7 +355,10 @@ def init(args):
             settings.setdefault("land", {})["mode"] = opts.landing
         if opts.ui:
             settings.setdefault("ui", {})["enabled"] = opts.ui == "on"
-        manifest = shared_config_module().create_manifest(shared, KIT, settings)
+        try:
+            manifest = shared_config_module().create_manifest(shared, KIT, settings)
+        except FileExistsError:
+            sys.exit(f"{shared} already exists; edit the files in it, or pass a new folder: pr-chain init DIR")
         print(f"wrote {manifest}")
         if manifest != config.user_manifest_path().resolve():
             print(f"select it with export PR_CHAIN_CONFIG={shlex.quote(str(manifest))}")

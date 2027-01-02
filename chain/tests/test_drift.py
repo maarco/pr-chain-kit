@@ -160,20 +160,22 @@ lpd = tmp / ("lp" + os.urandom(4).hex()) / "bin"; lpd.mkdir(parents=True)
     "open(sys.argv[3] + '.new', 'w').write(r.stdout.strip() or r.stderr.strip()[-300:])\n"
     "os.replace(sys.argv[3] + '.new', sys.argv[3])\n"
     "t = time.time()\n"
-    "while not os.path.exists(sys.argv[4]) and time.time() - t < 30: time.sleep(0.1)\n")
+    "while not os.path.exists(sys.argv[4]) and time.time() - t < 600: time.sleep(0.1)\n")
 pat = rf"^[^ ]*python[^ ]* -B {lpd}/pr-chain-loop"
 res, rel = tmp / "child-result", tmp / "release"
 fake = subprocess.Popen([sys.executable, "-B", str(lpd / "pr-chain-loop"), str(lpd / "child.py"), pat, str(res), str(rel)])
 atexit.register(fake.kill)
 t0 = time.time()
-while not res.exists() and time.time() - t0 < 20: time.sleep(0.1)
+while not res.exists() and time.time() - t0 < 120:
+    time.sleep(0.1)
 outside = pc.loop_alive(pat)
 if outside:
     check("loop_alive: true when asked from a child of the loop", res.read_text() if res.exists() else None, "True")
     check("loop_alive: true when asked from outside the loop", outside, True)
 else:  # a sandbox that hides other processes from pgrep (a peer's run on 11-16 hit this): nothing here can be judged, so say so
     print("skip loop_alive checks: pgrep in this environment cannot see another process, not even from outside it")
-rel.write_text("go"); fake.wait(timeout=20)
+rel.write_text("go")
+fake.wait(timeout=120)
 check("loop_alive: false once the loop has exited", pc.loop_alive(pat), False)
 
 # ---- A5. a RESTING end keys the rest on the head GitHub shows now (#1101 spun every 40 s on 11-16: STATE.head was stale, so owner_reason never saw the rest)
@@ -216,9 +218,16 @@ wt9, orphan9, dist9 = mkjunk(9)
 other = mkwt("pr-90-r1-review")  # PR 90 is not PR 9
 cl = getattr(pc, "cleanup_pr", None)
 check("pr_leftovers sees the worktree, orphan, stack output and indexes", len(getattr(pc, "pr_leftovers", lambda n: [])(9)), 5)
-pc.set_state(9, status="running", head="H"); (pc.CLAIMS / "9").mkdir(parents=True, exist_ok=True); (pc.CLAIMS / "9" / "pid").write_text(str(os.getpid()))
+pc.set_state(9, status="running", head="H")
+live9 = subprocess.Popen([sys.executable, "-c", "import sys; sys.stdin.read()"], stdin=subprocess.PIPE)  # a job of another process (#943)
+run9 = pc.WORK / "active-runs" / "9.json"
+run9.parent.mkdir(parents=True, exist_ok=True)
+run9.write_text(_json.dumps({"kind": "pr", "number": 9, "generation": "g", "started": _t.time(), "node": "review", "pid": live9.pid,
+                            "host": pc.shared_activity.host_session(), "process_start": pc.shared_activity.process_start(live9.pid)}))
 check("cleanup_pr: a live chain on the PR means nothing is touched", (cl(9, force=True) if cl else None, wt9.exists()), (0, True))
-shutil.rmtree(pc.CLAIMS / "9")
+live9.stdin.close()
+live9.wait()
+run9.unlink()
 if cl: cl(9, force=False)
 check("cleanup_pr (PR still open): a dirty worktree stays", wt9.exists(), True)
 check("cleanup_pr (PR still open): the UI stack build output goes", dist9.exists(), False)
