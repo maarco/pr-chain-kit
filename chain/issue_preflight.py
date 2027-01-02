@@ -76,8 +76,18 @@ def apply_decision(decision, issue_number, *, get_issue, get_pr, comment, close,
     if outcome == "BUILD":
         return "build"
     if outcome == "COVERED_BY_OPEN_PR":
-        pr = get_pr(decision["related_pr"])
-        return {"wait_pr": decision["related_pr"]} if pr.get("state", "").upper() == "OPEN" else "retry"
+        number = decision["related_pr"]
+        pr = get_pr(number)
+        if pr.get("number") != number or pr.get("state", "").upper() != "OPEN":
+            return "retry"
+        # A different repository can have an issue with the same number.
+        issue_id = current.get("id")
+        if current.get("number") != issue_number or not isinstance(issue_id, str) or not issue_id:
+            return "retry"
+        for ref in pr.get("closingIssuesReferences") or []:
+            if isinstance(ref, dict) and ref.get("id") == issue_id:
+                return {"wait_pr": number}
+        return "retry"
     if outcome == "CLOSE_DUPLICATE":
         related = get_issue(decision["related_issue"])
         if related.get("state", "").upper() not in ("OPEN", "CLOSED"):

@@ -25,7 +25,8 @@ def test_cli_review_closes_with_evidence_and_waits_for_open_pr():
     with tempfile.TemporaryDirectory() as directory:
         root = Path(directory)
         actions = []
-        issue = {"number": 34, "state": "OPEN", "updatedAt": "2026-01-01T00:00:00Z"}
+        issue = {"number": 34, "state": "OPEN", "updatedAt": "2026-01-01T00:00:00Z", "id": "I_34"}
+        links = [{"number": 34, "id": "I_34"}]
         decision = {
             "outcome": "CLOSE_DUPLICATE", "explanation": "Same request.",
             "evidence": [{"reference": "#12", "finding": "The same behavior is requested."}],
@@ -34,13 +35,15 @@ def test_cli_review_closes_with_evidence_and_waits_for_open_pr():
 
         def github(*args):
             if args[:2] == ("issue", "view"):
-                return issue if args[2] == "34" else {"number": 12, "state": "OPEN"}
+                row = issue if args[2] == "34" else {"number": 12, "state": "OPEN"}
+                return {k: row[k] for k in args[-1].split(",") if k in row}
             if args[0] == "api" and "/issues?" in args[1]:
                 return [[issue]]
             if args[0] == "api" and "/pulls?" in args[1]:
                 return [[]]
             if args[:2] == ("pr", "view"):
-                return {"number": 25, "state": "OPEN"}
+                row = {"number": 25, "state": "OPEN", "closingIssuesReferences": links}
+                return {k: row[k] for k in args[-1].split(",") if k in row}
             raise AssertionError(args)
 
         def command(*args, **kwargs):
@@ -66,6 +69,9 @@ def test_cli_review_closes_with_evidence_and_waits_for_open_pr():
             actions.clear()
             decision.update(outcome="COVERED_BY_OPEN_PR", related_issue=None, related_pr=25, comment="")
             assert pc.preflight_issue(34, SimpleNamespace(review_model="fixture"), root, "abc123") == {"wait_pr": 25}
+            assert not actions
+            links.clear()
+            assert pc.preflight_issue(34, SimpleNamespace(review_model="fixture"), root, "abc123") == "retry"
             assert not actions
             decision.update(outcome="CLOSE_FIXED", related_pr=None, comment="Fixed.")
             with patch.object(pc, "sh", return_value=subprocess.CompletedProcess([], 0, "newhead refs/heads/main\n", "")):

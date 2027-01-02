@@ -6330,10 +6330,10 @@ def preflight_issue(n, a, directory, main, *, model_role="review"):
     )
 
     def get_issue(number):
-        return gh_json("issue", "view", str(number), "-R", REPO, "--json", "number,state,updatedAt")
+        return gh_json("issue", "view", str(number), "-R", REPO, "--json", "number,state,updatedAt,id")
 
     def get_pr(number):
-        return gh_json("pr", "view", str(number), "-R", REPO, "--json", "number,state")
+        return gh_json("pr", "view", str(number), "-R", REPO, "--json", "number,state,closingIssuesReferences")
 
     def post_comment(number, body):
         # Only a close comments, right before it closes, and only a close rests on what main contains: a merge since the

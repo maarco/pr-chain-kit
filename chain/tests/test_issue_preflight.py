@@ -68,8 +68,11 @@ def test_actions_wait_for_open_pr_and_comment_before_close():
         "comment": "Covered by #12.", "evidence": [{"reference": "#12", "finding": "The requests match."}],
     }
     kwargs = {
-        "get_issue": lambda number: {"state": "OPEN"},
-        "get_pr": lambda number: {"state": "OPEN"},
+        "get_issue": lambda number: {"number": number, "id": f"I_{number}", "state": "OPEN"},
+        "get_pr": lambda number: {
+            "number": number, "state": "OPEN",
+            "closingIssuesReferences": [{"id": "I_9", "number": 9}, {"id": "I_10", "number": 10}],
+        },
         "comment": lambda number, body: calls.append(("comment", number, body)),
         "close": lambda number: calls.append(("close", number)),
     }
@@ -80,8 +83,31 @@ def test_actions_wait_for_open_pr_and_comment_before_close():
     decision = {**decision, "outcome": "COVERED_BY_OPEN_PR", "related_pr": 25}
     assert apply_decision(decision, 10, **kwargs) == {"wait_pr": 25}
     assert calls == []
-    kwargs["get_pr"] = lambda number: {"state": "CLOSED"}
+    kwargs["get_pr"] = lambda number: {
+        "number": number, "state": "CLOSED", "closingIssuesReferences": [{"id": "I_10", "number": 10}],
+    }
     assert apply_decision(decision, 10, **kwargs) == "retry"
+
+
+def test_unrelated_open_pr_does_not_park_the_issue():
+    actions = []
+    decision = {"outcome": "COVERED_BY_OPEN_PR", "related_pr": 25}
+    issue = {"number": 10, "state": "OPEN", "id": "I_10"}
+    pr = {"number": 25, "state": "OPEN"}
+    for candidate in (
+        {**pr, "body": "No issue reference"},
+        {**pr, "closingIssuesReferences": [None, {"number": 10}]},
+        {**pr, "closingIssuesReferences": []},
+        {**pr, "closingIssuesReferences": [{"number": 101, "id": "I_101"}]},
+        {**pr, "closingIssuesReferences": [{"number": 10, "id": "I_other_repo"}]},
+        {**pr, "number": 26, "closingIssuesReferences": [issue]},
+    ):
+        result = apply_decision(
+            decision, 10, get_issue=lambda _: issue, get_pr=lambda _: candidate,
+            comment=lambda *args: actions.append(args), close=lambda *args: actions.append(args),
+        )
+        assert result == "retry", candidate
+    assert not actions
 
 
 def test_duplicate_can_reference_a_closed_issue():

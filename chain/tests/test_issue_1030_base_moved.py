@@ -32,10 +32,11 @@ class BaseMoved(unittest.TestCase):
     def github(self, *args):
         if args[:2] == ("issue", "view"):
             if args[2] == "34":
-                return {"number": 34, "state": self.state, "updatedAt": self.updated}
+                return {"number": 34, "id": "I_34", "state": self.state, "updatedAt": self.updated}
             return {"number": int(args[2]), "state": OPEN, "updatedAt": BEFORE}
         if args[:2] == ("pr", "view"):
-            return {"number": int(args[2]), "state": OPEN}
+            return {"number": int(args[2]), "state": OPEN,
+                    "closingIssuesReferences": [{"number": 34, "id": "I_34"}]}
         return [[]]
 
     def command(self, *args, **_more):
