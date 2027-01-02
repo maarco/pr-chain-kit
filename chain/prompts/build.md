@@ -24,7 +24,7 @@ merge gate rejects.
    If all steps, viewports and inputs were tried without reproducing the issue, build nothing; use only this receipt:
    ```
    ## Checks run
-   `Attempt: Step <number> | Ran: yes | Action: <exact step text> | Result: not reproduced`
+   Attempt: Step <number> | Ran: yes | Action: <exact step text> | Result: not reproduced
    ...one line for each issue step, in order...
 
    ## Not done
