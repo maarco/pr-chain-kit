@@ -6034,10 +6034,12 @@ ISSUE_FIELDS = "number,title,body,state,updatedAt,comments,labels"
 def issue_said(issue):
     """What others say on an issue: its text, labels and comments, without what the chain adds while it works (#1307).
     `updatedAt` cannot tell them apart. An agent note counts: it can hold new facts."""
-    comments = [row["body"] for row in issue.get("comments") or []]
+    comments = [row["body"] for row in issue.get("comments") or []
+                if "<!-- agent-note -->" in row["body"]
+                or not (is_our_author((row.get("author") or {}).get("login")) and chain_wrote(row["body"]))]
     return (issue.get("title"), issue.get("body"),
             sorted(row["name"] for row in issue.get("labels") or [] if not row["name"].startswith("pr-chain/")),
-            [body for body in comments if "<!-- agent-note -->" in body or not chain_wrote(body)])
+            comments)
 
 
 def preflight_issue(n, a, directory, main, *, model_role="review"):
@@ -6106,10 +6108,18 @@ def preflight_issue(n, a, directory, main, *, model_role="review"):
             raise issue_preflight.InvalidDecision("issue building stopped during pre-build review")
         return result
 
+    def still_the_same(now):
+        if issue_said(now) != issue_said(issue):
+            return False
+        old_comments = {row["id"]: row.get("body") for row in issue.get("comments") or [] if row.get("id") is not None}
+        now_comments = {row["id"]: row.get("body") for row in now.get("comments") or [] if row.get("id") is not None}
+        missing = object()
+        return all(now_comments.get(comment_id, missing) == body for comment_id, body in old_comments.items())
+
     return issue_preflight.review_issue(
         n, result, run_review=run_review,
         get_issue=get_issue, get_pr=get_pr, comment=post_comment, close=close_issue,
-        still_the_same=lambda now: issue_said(now) == issue_said(issue),
+        still_the_same=still_the_same,
     )
 
 
