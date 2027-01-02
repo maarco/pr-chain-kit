@@ -54,6 +54,7 @@ def make_archive(version="0.2.0", *, manifest=None, config_py: str | None = None
         "chain/board/runs.js": (ROOT / "chain/board/runs.js").read_text(encoding="utf-8"),
         "chain/board/repo.js": (ROOT / "chain/board/repo.js").read_text(encoding="utf-8"),
         "chain/board_actions.py": (ROOT / "chain/board_actions.py").read_text(encoding="utf-8"),
+        "chain/doctor_report.py": (ROOT / "chain" / "doctor_report.py").read_text(encoding="utf-8"),
         "chain/config.py": config_py or """from pathlib import Path
 class C:
  work=Path('/tmp'); models_file=Path('/dev/null'); board_config=''; checkout=Path('/tmp'); worktree_root=Path('/tmp'); slug=''
@@ -209,7 +210,14 @@ def direct_req(path, method="GET", body=None, origin=None):
     return status, "application/json", json.dumps(data)
 
 
+def check_update_archive_has_doctor_report():
+    path = "maarco-pr-chain-kit-fixture/chain/doctor_report.py"
+    with tarfile.open(fileobj=io.BytesIO(make_archive()), mode="r:gz") as release:
+        assert path in release.getnames(), "update fixture must package doctor_report.py"
+
+
 def main():
+    check_update_archive_has_doctor_report()
     original_latest = updates.latest_release
     srv = None
     try:
