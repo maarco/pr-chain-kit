@@ -4,7 +4,7 @@
 # so the test files started through xargs or pytest ran on beside the next job (#1253).
 set -m
 step_id="run-step-$$-$RANDOM"
-PR_CHAIN_STEP_ID="$step_id" bash -e "$1" &
+PR_CHAIN_STEP_ID="$step_id" bash -e -o pipefail "$1" &
 child=$!
 stop_step() {
   local -a stopped=()
