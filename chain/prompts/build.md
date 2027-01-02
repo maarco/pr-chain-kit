@@ -20,11 +20,21 @@ merge gate rejects.
 
 1. Write the acceptance list. In {{DIR}}/accept.md put one line per thing the issue asks for: the input or situation, and what
    a user should see afterwards. The reviewer builds the same list from the issue and checks you against it.
-2. Reproduce by running code, not by reading it. Find the shortest command or test that shows the wrong behavior on {{BASE_BRANCH}} at {{MAIN}}.
-   If you cannot reproduce it, build nothing: write the report with the commands and their output and end
-   `BLOCKED cannot reproduce`. That ending closes the issue as not reproducible, with your `## Checks run` and `## Not done`
-   as the closing comment, so first follow the issue's own steps to reproduce, on every viewport and input it names, and list
-   each attempt and what you saw under `## Checks run`. Anything you could not try goes under `## Not done`.
+2. Reproduce by running code. Use the shortest command or test on {{BASE_BRANCH}} at {{MAIN}}.
+   If all steps, viewports and inputs were tried without reproducing the issue, build nothing; use only this receipt:
+   ```
+   ## Checks run
+   Attempt: Step <number> | Ran: yes | Action: <exact step text> | Result: not reproduced
+   ...one line for each issue step, in order...
+
+   ## Not done
+   none
+
+   BLOCKED cannot reproduce
+   ```
+   Join all indented continuations in each step's `Action` line. Keep only this receipt. If `Result: reproduced`, fix it.
+   If a forbidden service, missing system/device, or unmerged change blocks a step, use
+   `BLOCKED cannot run here: <what is missing>`, list untried steps under `## Not done` and leave open. Reading code is no attempt.
 3. Find the producer. Trace the wrong value to its source. `grep -rn` every caller of the changed function and each sibling
    with the same pattern. Fix all provable siblings; list the others under `Not done`.
 4. Red-first:
@@ -54,7 +64,8 @@ merge gate rejects.
 
 ## Finish
 Write {{DIR}}/build-report.md. The script puts `Fixes #{{ISSUE}}` above it and posts it as the public PR body, so write it for a
-reader on GitHub: no local paths, no model names, no quotes of any person. It has exactly these sections, in this order:
+reader on GitHub: no local paths, no model names, no quotes. A `BLOCKED cannot reproduce` report uses only that receipt.
+Other reports use exactly these sections, in this order:
 
 `## Fix brief` then a line starting `Root cause:` (where the wrong behavior is produced and why) and a line starting
 `Regression test:` (the test file and what it asserts). The merge gate rejects a bug-fix PR without both.

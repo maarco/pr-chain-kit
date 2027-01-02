@@ -65,6 +65,16 @@ class ReleasedTexts(unittest.TestCase):
         with patch.object(shared_config, "RELEASED_PROMPTS", released, create=True):
             self.assertEqual(self.in_use("review.md"), self.kit / "review.md")
 
+    def test_a_copy_identical_to_current_text_is_unedited_without_copy_metadata(self):
+        listed = self.root / "config/prompts.json"
+        data = json.loads(listed.read_text())
+        data.pop("copied")
+        listed.write_text(json.dumps(data))
+        current = ROOT / "chain/prompts"
+
+        with patch.object(shared_config, "KIT_PROMPTS", current):
+            self.assertEqual(self.in_use("build.md"), current / "build.md")
+
     def test_a_text_that_the_release_no_longer_has_stays(self):
         (self.kit / "scout.md").unlink()
         self.assertEqual(self.in_use("scout.md"), self.copies / "scout.md")

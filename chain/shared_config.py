@@ -78,7 +78,9 @@ def prompt_in_use(name, copy, copied, prompts_dir):
             return copy
     if not kit.is_file():
         return copy
-    return kit if _digest(copy) in {copied.get(name), *read_object(RELEASED_PROMPTS).get(name, ())} else copy
+    released = read_object(RELEASED_PROMPTS).get(name, ())
+    known = {copied.get(name), _digest(kit), *released}
+    return kit if _digest(copy) in known else copy
 
 
 def validate_environments(environments):

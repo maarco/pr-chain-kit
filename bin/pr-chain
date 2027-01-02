@@ -5989,6 +5989,60 @@ def report_section(text, name):
     return m.group(1).strip() if m else ""
 
 
+def reproduction_failed(report, issue_body):
+    """True only when the whole report is the exact close receipt for issue #791."""
+    report = report.strip()
+    attempt_line = r"Attempt: Step \d+ \| Ran: yes \| Action: [^\n]+ \| Result: not reproduced"
+    receipt_pattern = (
+        rf"## Checks run\n(?P<checks>{attempt_line}(?:\n{attempt_line})*)"
+        r"\n\n## Not done\nnone\n\nBLOCKED cannot reproduce\.?"
+    )
+    receipt = re.fullmatch(receipt_pattern, report, re.IGNORECASE)
+    if receipt is None:
+        return False
+    issue_steps = []
+    in_steps = False
+    for body_line in issue_body.splitlines():
+        if re.match(r"^#{1,6}\s+steps to reproduce\b", body_line, re.I):
+            in_steps = True
+            continue
+        if in_steps and re.match(r"^#{1,6}\s+", body_line):
+            break
+        if not in_steps:
+            continue
+        step = re.match(r"^\s*(?:\d+[.)]|[-*])\s+(.+)", body_line)
+        if step:
+            issue_steps.append(step.group(1))
+        elif issue_steps and body_line[:1].isspace() and body_line.strip():
+            issue_steps[-1] += " " + body_line.strip()
+    if not issue_steps:
+        return False
+
+    attempt_format = re.compile(
+        r"^Attempt: Step (\d+) \| Ran: yes \| Action: (.+?) \| Result: (not reproduced|reproduced)$", re.I
+    )
+
+    def normalized(value):
+        return re.sub(r"\s+", " ", value).strip().rstrip(".").casefold()
+
+    checks = receipt.group("checks").splitlines()
+    if len(checks) != len(issue_steps):
+        return False
+
+    attempted_steps = set()
+    for line in checks:
+        match = attempt_format.fullmatch(line)
+        if not match:
+            return False
+        index = int(match.group(1)) - 1
+        if (not 0 <= index < len(issue_steps) or index in attempted_steps
+                or normalized(match.group(2)) != normalized(issue_steps[index])
+                or match.group(3).casefold() != "not reproduced"):
+            return False
+        attempted_steps.add(index)
+    return len(attempted_steps) == len(issue_steps)
+
+
 def close_unreproduced(n, report):
     """The builder followed the issue and could not make the problem happen: close the issue as not reproducible with
     what it tried, so it stops coming back to the queue. A person reopens it with more detail, and a reopened issue is
@@ -6599,7 +6653,7 @@ def build_issue(n, a, *, restore_worktree=None, restore_state=None):
                                      retry_at=time.time() + BUILD_ERROR_COOLDOWN, agent_error=agent_error(d))
             end = issue_end(n, "BUILD-FAILED", f"builder said: {status[:100]}")
             # a generated main-red report stays open: the loop retries it when main moves (OPERATOR.md, issue retries)
-            if (status.casefold().startswith("blocked cannot reproduce")
+            if (text and reproduction_failed(text, info.get("body") or "")
                     and not re.search(r"(?m)^<!-- main-red:[0-9a-f]{40} -->", info.get("body") or "")):
                 close_unreproduced(n, text)
             return end
