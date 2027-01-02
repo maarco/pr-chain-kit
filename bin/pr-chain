@@ -350,7 +350,7 @@ def chain_wrote(body):
         r"\*\*`pr-chain` applied `[^`\n]+`\*\*\n\n"
         r"- \*\*Added by:\*\* `pr-chain` \(`[^`\n]+`\)\n"
         r"- \*\*Label change:\*\* [^\n]+\n"
-        r"[\s\S]*\n\n<!-- pr-chain:comment-end -->",
+        r"[\s\S]*\n\n<!-- pr-chain:comment-end -->\n?",
         r"\A<!-- pr-chain:issue-handoff -->\n"
         r"\*\*`pr-chain` stopped on this issue \(`(?:BUILD-FAILED|BLOCKED)`\)\*\*\n\n"
         r"- \*\*Actor:\*\* `pr-chain` issue builder \(`(?:BUILD-FAILED|BLOCKED)`\)\n"
