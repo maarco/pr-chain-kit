@@ -20,6 +20,7 @@ class PendingSnapshotTest(unittest.TestCase):
             ci_landing_status=lambda _pr, _head: ("pending", ["required-check"]),
             ci_pending=lambda _pr, _head: False,
             set_state=lambda _pr, **fields: writes.append(fields),
+            time=SimpleNamespace(time=lambda: 1),
         )
 
     def test_review_stays_parked_when_a_second_ci_read_would_settle(self):
