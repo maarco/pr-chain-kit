@@ -62,10 +62,11 @@ So any behavior that needs a reply, a peer or a timed event must be STAGED. Stag
    resize or a theme change shows the settled page.
 3. Shoot the rest with `{{UI_SHOOT}}`:
    `uv run -q --no-project --with playwright==1.62.0 python -I {{UI_SHOOT}} --url {{STACK_URL}} --routes <r1,r2> --out {{SHOTS}}`
-   It checks every PNG before returning control to you and reloads and re-shoots a blank image once. If it still reports
-   blank screenshots, stop without opening those PNGs or continuing the review; write `NO-VERDICT`. It writes dark shots at
-   1440x900, 820 wide and 390 wide, plus light shots only when the captured background is light, and overflow.json. Kind A:
-   every changed state gets shots at every size and each supported theme. Kind B: the affected screen in its empty, filled and long-text states is enough; this is a regression
+   `--routes` takes only addresses the app really has; reach every other screen with clicks in a copy of the screenshot script.
+   It checks each PNG and reloads blank ones once. If blanks persist, read the output for asset or page errors; the
+   address may not exist. Stop without opening those PNGs or continuing; write `NO-VERDICT`. It writes dark shots
+   at 1440x900, 820 wide and 390 wide, light ones if the page has a light theme, and overflow.json. Kind A: every
+   changed state is shot at every size and in its themes. Kind B: the affected screen empty, filled and with long text is enough; this is a regression
    sweep, not a design review. Missing coverage is your job, not a finding: a state that a click, typed input or narrow width
    can reach is shot before you judge. Never write a P0, P1 or P2 about a shot you did not take (the one exception is the
    `cannot be produced` finding in step 5). Kind C: a terminal has one size and theme; shoot each changed command or panel state.

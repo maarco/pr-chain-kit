@@ -115,6 +115,14 @@ class TestManifest(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, key):
                     shared_config.load_manifest(self.manifest)
 
+    def test_ownership_wait_rejects_delay_beyond_runtime_sleep_limit(self):
+        workflow = json.loads((self.dir / "workflow.json").read_text())
+        workflow["ownership_verification"]["wait_seconds"] = 1e100
+        self.write("workflow", workflow)
+
+        with self.assertRaisesRegex(ValueError, "workflow.ownership_verification.wait_seconds"):
+            shared_config.load_manifest(self.manifest)
+
     def test_missing_workflow_limit_uses_current_default(self):
         workflow = json.loads((self.dir / "workflow.json").read_text())
         default_limits = json.loads((ROOT / "chain/flow.json").read_text())["limits"]

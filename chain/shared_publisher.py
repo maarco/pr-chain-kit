@@ -68,6 +68,10 @@ class Publisher:
                     self.authority.finish_effect(self.snapshot, operation_id, {"returncode": 75, "stdout": ""})
                 raise
             except Exception as exc:
+                # Only our own messages: another exception can carry the command and its body (#1187).
+                message = (str(exc) if kind == "github-land" and isinstance(exc, PendingEffect)
+                           else type(exc).__name__)
+                log.warning("%s write failed: %s", kind, message)
                 if reconcile is None:
                     raise PendingEffect(f"{kind} has an unconfirmed outcome") from exc
             else:
@@ -115,7 +119,7 @@ class Publisher:
         def send():
             proc = run()
             if proc.returncode:
-                raise PendingEffect("GitHub mutation returned an error")
+                raise PendingEffect(f"GitHub mutation returned an error (exit {proc.returncode})")
             value = (proc.stdout or "").strip()
             public = re.fullmatch(r"(?:[0-9]{1,20}|https://github\.com/[\w.-]+/[\w.-]+/"
                                   r"(?:pull|issues|actions/runs)/[0-9]+(?:#issuecomment-[0-9]+)?)", value)
@@ -225,7 +229,7 @@ def _state_details(argv, repo):
     # command may have succeeded partway and needs its own reconciliation.
     allowed = {
         ("label", "create"): {"--color", "-c", "--description", "-d", "--force"},
-        ("pr", "edit"): {"--add-label", "--remove-label", "--body-file", "-F", "--base"},
+        ("pr", "edit"): {"--add-label", "--remove-label", "--body-file", "-F", "--base", "--title"},
         ("issue", "edit"): {"--add-label", "--remove-label", "--body-file", "-F"},
         ("pr", "ready"): {"--undo"}, ("pr", "close"): set(), ("issue", "close"): set(), ("run", "cancel"): set(),
     }
@@ -255,7 +259,9 @@ def _state_details(argv, repo):
         body = _option(args, "--body-file", "-F")
         base = _option(args, "--base") if group == "pr" else None
         if base:  # a stacked pull request moves to the configured base (#764); never together with another effect
-            return None if add or remove or body else {**details, "action": "base", "base": base}
+            return None if add or remove or body or "--title" in args else {**details, "action": "base", "base": base}
+        if group == "pr" and "--title" in args:
+            return None if add or remove or body else {**details, "action": "title", "title": _option(args, "--title")}
         if body and body != "-" and not add and not remove:
             digest = hashlib.sha256(Path(body).read_text().encode()).hexdigest()
             return {**details, "action": "body", "sha256": digest}
@@ -303,6 +309,8 @@ def _observe_state(details, *, env=None):
         done = row["draft"] is details["draft"]
     elif action == "base":
         done = row["base"]["ref"] == details["base"]
+    elif action == "title":
+        done = row.get("title") == details["title"]
     elif action == "body":
         done = hashlib.sha256((row.get("body") or "").encode()).hexdigest() == details["sha256"]
     else:
