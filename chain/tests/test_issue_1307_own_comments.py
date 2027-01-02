@@ -107,6 +107,18 @@ class OwnComments(unittest.TestCase):
 
         self.assertNotEqual(pc.issue_said(after), pc.issue_said(before))
 
+    def test_feedback_after_chain_comment_end_marker_is_review_relevant(self):
+        body = ("<!-- pr-chain:issue-handoff -->\n"
+                "**`pr-chain` stopped on this issue (`BLOCKED`)**\n\n"
+                "- **Actor:** `pr-chain` issue builder (`BLOCKED`)\n"
+                "- **Status change:** `BUILD-FAILED` -> `BLOCKED`\n"
+                "- **Why:** waiting for a fix\n"
+                "- **Next step:** Address the blocker above (or clarify the issue), then clear the stopped state or run `pr-chain issue 34` to retry.\n"
+                "\n<!-- pr-chain:comment-end -->")
+
+        self.assertTrue(pc.chain_wrote(body))
+        self.assertFalse(pc.chain_wrote(body + "\nHuman note: please pause; I added new evidence."))
+
 
 if __name__ == "__main__":
     unittest.main()
