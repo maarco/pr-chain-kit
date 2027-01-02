@@ -320,7 +320,7 @@ EVENT_MARK = "<!-- pr-chain-event:"          # shared_visibility ends each statu
 
 def chain_wrote(body):
     """True for text the chain or one of its agents posted: never a person's feedback (#484)."""
-    if MARK in body or "<!-- agent-note -->" in body:
+    if body.startswith(MARK) or "<!-- agent-note -->" in body:
         return True
     event_status = (
         r"(?:confirmed checkpoint for (?:issue|pr) #\d+|"
