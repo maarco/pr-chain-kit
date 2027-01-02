@@ -30,6 +30,7 @@ import github
 from config import CFG  # noqa: E402
 config.ensure_standalone()
 kit.configure(CFG)
+sys.stdout.reconfigure(line_buffering=True)  # a fold stopped by its time limit has shown every line up to then (#1312)
 
 R = kit.REPO
 WT = kit.TRAIN

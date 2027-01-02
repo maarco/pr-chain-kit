@@ -63,12 +63,16 @@ class StoppedStep(unittest.TestCase):
 
     def test_no_token_reaches_the_log(self):
         token = "ghp_" + "a1B2c3D4e5" * 4
-        _, logged = self.stop("sh", "-c", f"echo url https://x:{token}@example.test/r; echo after; sleep 60")
-        self.assertIn("after", logged)
-        self.assertNotIn(token, logged)
-        # A token that the cut at the front would leave half of is removed before the cut.
-        _, logged = self.stop("sh", "-c", f"echo {token}{' y' * 990}; sleep 60")
-        self.assertNotIn(token[-12:], logged)
+        written = TMP / "written"
+        # The second text is so long that the cut at the front would leave half a token if it came first.
+        for text, kept in ((f"from https://x:{token}@example.test/r\nafter", "after"), (token + " y" * 990, " y y"),
+                           ("from https://user:hunter2-opaque@example.test/r", "example.test/r")):
+            with self.subTest(text[:40]):
+                written.write_text(text)
+                _, logged = self.stop("sh", "-c", f"cat {written}; sleep 60")
+                self.assertIn(kept, logged)
+                self.assertNotIn(token[-12:], logged)
+                self.assertNotIn("hunter2-opaque", logged)
 
     def test_the_output_of_gh_and_git_is_never_logged(self):
         for name in ("gh", "git"):

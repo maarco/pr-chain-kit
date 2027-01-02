@@ -393,6 +393,18 @@ def log(msg):
     print(f"[{time.strftime('%H:%M:%S')}] {msg}", flush=True)
 
 
+def log_stopped_output(cmd, *streams):
+    """Log the last lines of a step that its time limit stopped (#1312). They stay in this host's log: the error text can end up in
+    a public comment. gh and git can print a credential, so nothing of theirs is logged."""
+    if Path(str(cmd[0])).name in ("gh", "git"):
+        return
+    text = "\n".join(s.decode(errors="replace") if isinstance(s, bytes) else s for s in streams if s)
+    text = re.sub(r"://[^/\s@]+@", "://[redacted]@", worker_refusal_safe_path(text))  # before the cut, which could halve a token
+    lines = text.strip()[-2000:].splitlines()[-20:]
+    if lines:
+        log(f"{' '.join(map(str, cmd[:5]))}: last output before the stop:\n" + "\n".join("    " + line for line in lines))
+
+
 def _spawn(cmd, env=None, cwd=None, timeout=300, input=None):
     """Start one process in its own session. A timeout kills its whole process group, so a timed-out fold cannot leave its
     checks running. A missing tool (gh, git, uv) is return code 127, not a crash. github.run starts gh through this too."""
@@ -416,12 +428,14 @@ def _spawn(cmd, env=None, cwd=None, timeout=300, input=None):
             proc.stderr.close()
             raise RuntimeError(f"{' '.join(map(str, cmd[:5]))}: timed out; process-group cleanup failed: {exc}") from exc
         try:
-            proc.communicate(timeout=2)
-        except subprocess.TimeoutExpired:
+            out, err = proc.communicate(timeout=2)
+        except subprocess.TimeoutExpired as late:
             # An escaped process may still hold inherited pipes. Do not wait forever.
+            out, err = late.stdout, late.stderr
             proc.stdout.close()
             proc.stderr.close()
             proc.wait(timeout=2)
+        log_stopped_output(cmd, out, err)
         raise RuntimeError(f"{' '.join(map(str, cmd[:5]))}: timed out after {timeout} s") from None
     return subprocess.CompletedProcess(cmd, proc.returncode, out, err)
 

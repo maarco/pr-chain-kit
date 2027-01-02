@@ -287,6 +287,10 @@ write may have completed without its response reaching this run; the count remai
 - A line for `all waiting PRs` means that a retry pass was started with `--count 0`. It looked at none, so it names none.
 - Issues are numbered `issue #N`. Batch landing and the scout take no place and write no line.
 
+A step that reached its time limit (`timed out after N s`) leaves the last 20 lines it wrote in the log of its run, below
+`last output before the stop:`. They are in no comment or state file. Nothing is kept of `gh` and `git`, whose output can
+hold a credential.
+
 ## Commands
 
 `pr-chain init` and `pr-chain init --dry-run` exit nonzero when setup requirements are missing;
