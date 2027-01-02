@@ -118,7 +118,7 @@ emitted = set()
 for line in text.splitlines():
     if "die(" in line and "def die" not in line:
         emitted |= set(re.findall(r'"([A-Z]{2,}(?:-[A-Z]+)*)"', line)) - not_status
-emitted |= {"CI-RED", "CI-TIMEOUT", "CI-HEAD-MOVED", "MERGED", "LAND-STOPPED", "AWAIT-HUMAN"}
+emitted |= {"CI-RED", "CI-TIMEOUT", "CI-HEAD-MOVED", "CI-MISSING", "MERGED", "LAND-STOPPED", "AWAIT-HUMAN"}
 check("every end state the code sets is in flow.json", sorted(emitted - set(ends)), [])
 check("retryable states come from the configured workflow", sorted(pc.RETRYABLE),
       sorted(k for k, v in chain_engine.load_flow()["end_states"].items() if v.get("retryable")))

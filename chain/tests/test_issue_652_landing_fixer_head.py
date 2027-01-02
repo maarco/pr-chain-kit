@@ -32,6 +32,7 @@ class LandingFixerHeadTest(unittest.TestCase):
         # main moved again during the audit: cover_moved_head judged a newer head than the one land_try saw
         self.ctx = SimpleNamespace(
             pc=SimpleNamespace(DRY=False, DRIFT_TRIES=3, LAND_FIX_CAP=2, state_path=lambda _pr: self.state, set_state=set_state, fix=fix,
+                               ci_landing_status=lambda _pr, _head: ("green", []),
                                cover_moved_head=lambda *_args: ("FAIL", Path("verdict.md"), AUDITED, "audit"),
                                log=lambda *_args: None, ledger=lambda **_fields: None),
             pr=1, a=SimpleNamespace(fix_model="fixture-model"), counts=defaultdict(int, land_laps=1),
