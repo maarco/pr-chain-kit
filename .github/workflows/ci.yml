@@ -17,6 +17,10 @@ concurrency:
 
 jobs:
   tests:
+    defaults:
+      run:
+        # A cancelled step ends everything it started (#1253).
+        shell: bash .github/run-step.sh {0}
     strategy:
       fail-fast: false
       matrix:
@@ -103,6 +107,10 @@ jobs:
   recovery:
     runs-on: ubuntu-latest
     timeout-minutes: 25
+    defaults:
+      run:
+        # A cancelled step ends everything it started (#1253).
+        shell: bash .github/run-step.sh {0}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
