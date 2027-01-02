@@ -160,7 +160,7 @@ def test_build_stops_before_builder_when_preflight_closes_issue():
             path.mkdir()
 
         with patch.multiple(
-            pc, STOPFILE=root / "STOP", NO_BUILD=root / "NO-BUILD", WORK=root,
+            pc, STOPFILE=root / "STOP", NO_BUILD=root / "NO-BUILD", WORK=root, LEDGER=root / "ledger.jsonl",
             CHECKOUT=root, DRY=False, gh_json=github, sh=command, current_shared_owner=lambda: OWNER,
             issue_dir=lambda _number: output, wt_for=lambda _directory: worktree,
             make_wt=make_worktree, drop_wt=lambda _path: calls.append("cleanup"),
