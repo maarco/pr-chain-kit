@@ -9,6 +9,7 @@ import os
 import sys
 import types
 from pathlib import Path
+from unittest.mock import patch
 
 import pytest
 
@@ -315,6 +316,19 @@ def test_ui_load_per_core_limit_has_a_safe_default_and_accepts_a_setting(tmp_pat
     config = chain.config.Cfg()
     config.load({"ui": {"load_per_core_limit": 4.5}}, env={}, near=tmp_path, fallback=tmp_path)
     assert config.ui_load_per_core_limit == 4.5
+
+
+def test_reentering_same_ui_review_directory_three_times(tmp_path):
+    chain = load_chain(tmp_path)
+    configure_review(chain, tmp_path, f"PASS\nhead {HEAD}\nSummary: all good\n")
+    chain.one_minute_load_per_core = lambda: 0.0
+
+    with patch.object(chain.time, "time", return_value=1700000000):
+        for _ in range(3):
+            verdict, _path, _head = chain.ui_review(
+                7, 1, HEAD, types.SimpleNamespace(ui_model="vision", no_post=True)
+            )
+            assert verdict == "PASS", verdict
 
 
 if __name__ == "__main__":
