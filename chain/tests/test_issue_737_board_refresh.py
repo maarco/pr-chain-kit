@@ -22,6 +22,17 @@ with tempfile.TemporaryDirectory(prefix="board737-") as tmp:
     board.WORK = work
     live_issue_pr_references = board.issue_pr_references
     live_issue_branch_statuses = board.issue_branch_statuses
+    live_gh_refresh = board.gh_refresh
+    refresh_events = {}
+
+    def tracked_gh_refresh(key, args):
+        try:
+            live_gh_refresh(key, args)
+        finally:
+            if event := refresh_events.get(key):
+                event.set()
+
+    board.gh_refresh = tracked_gh_refresh
     board.refresh_pick = lambda: None
     board.tok_maps = lambda: ({}, {})
     board.usd_maps = lambda: ({}, {})
@@ -53,13 +64,15 @@ with tempfile.TemporaryDirectory(prefix="board737-") as tmp:
 
     try:
         pr_started, pr_finished = threading.Event(), threading.Event()
+        pr_release = threading.Event()
+        refresh_events["list:open"] = threading.Event()
         pr_reads = []
         board.gh_cache["list:open"] = (time.time() - 61, [pull("old pull request")])
 
         def refresh_pr(_which):
             pr_reads.append("open")
             pr_started.set()
-            time.sleep(2)
+            pr_release.wait()
             pr_finished.set()
             return [pull("new pull request")]
 
@@ -67,7 +80,10 @@ with tempfile.TemporaryDirectory(prefix="board737-") as tmp:
         stale_prs = get("/api/prs?state=open")
         assert stale_prs.get("refreshing") is True, stale_prs
         assert stale_prs["age"] >= 60 and stale_prs["prs"][0]["title"] == "old pull request", stale_prs
-        assert pr_started.wait(1) and pr_finished.wait(10), "the one background GitHub read did not finish"
+        assert pr_started.wait(5), "the one background GitHub read did not start"
+        assert not pr_finished.is_set(), "the held GitHub read finished before release"
+        pr_release.set()
+        assert refresh_events["list:open"].wait(10), "the one background GitHub read did not finish"
         fresh_prs = get("/api/prs?state=open")
         assert fresh_prs["refreshing"] is False and fresh_prs["prs"][0]["title"] == "new pull request", fresh_prs
         assert pr_reads == ["open"], pr_reads
@@ -75,8 +91,16 @@ with tempfile.TemporaryDirectory(prefix="board737-") as tmp:
         work.mkdir(exist_ok=True)
         board.CHECKOUT = work
         origin_reads = []
-        board.subprocess.run = lambda argv, **_kwargs: (origin_reads.append(argv) or SimpleNamespace(stdout=""))
+        branch_started = threading.Event()
+
+        def read_origin(argv, **_kwargs):
+            origin_reads.append(argv)
+            branch_started.set()
+            return SimpleNamespace(stdout="")
+
+        board.subprocess.run = read_origin
         refresh_started, finish_refresh = threading.Event(), threading.Event()
+        refresh_events["ilist:open"] = threading.Event()
         board.gh_cache["ilist:open"] = (
             time.time() - 91,
             [{"number": 737, "title": "cached issue", "state": "OPEN", "updatedAt": "2026-12-29T12:00:00Z"}],
@@ -91,17 +115,17 @@ with tempfile.TemporaryDirectory(prefix="board737-") as tmp:
         try:
             first_issues = get("/api/issues?state=open")
             assert refresh_started.wait(1) and first_issues["refreshing"], first_issues
-            time.sleep(3.1)
+            assert branch_started.wait(5), "the cold branch-status lookup did not start"
             second_issues = get("/api/issues?state=open")
             assert second_issues["refreshing"], second_issues
             assert sum("ls-remote" in argv for argv in origin_reads) == 1, origin_reads
         finally:
             finish_refresh.set()
-            deadline = time.monotonic() + 5
-            while "ilist:open" in board.gh_busy and time.monotonic() < deadline:
-                time.sleep(0.01)
+            assert refresh_events["ilist:open"].wait(10), "the held issue refresh did not finish"
 
         issue_started, issue_failed = threading.Event(), threading.Event()
+        issue_release = threading.Event()
+        refresh_events["ilist:open"] = threading.Event()
         issue_reads = []
         board.gh_cache["ilist:open"] = (
             time.time() - 91,
@@ -111,7 +135,7 @@ with tempfile.TemporaryDirectory(prefix="board737-") as tmp:
         def fail_issue(_which):
             issue_reads.append("open")
             issue_started.set()
-            time.sleep(0.2)
+            issue_release.wait()
             issue_failed.set()
             raise RuntimeError("GitHub refused the read")
 
@@ -119,10 +143,10 @@ with tempfile.TemporaryDirectory(prefix="board737-") as tmp:
         stale_issues = get("/api/issues?state=open")
         assert stale_issues.get("refreshing") is True, stale_issues
         assert stale_issues["age"] >= 90 and stale_issues["issues"][0]["title"] == "old issue", stale_issues
-        assert issue_started.wait(1) and issue_failed.wait(5), "the failing background GitHub read did not run"
-        deadline = time.monotonic() + 5
-        while "ilist:open" in board.gh_busy and time.monotonic() < deadline:
-            time.sleep(0.01)
+        assert issue_started.wait(5), "the failing background GitHub read did not start"
+        issue_release.set()
+        assert issue_failed.wait(5), "the held failing GitHub read did not finish"
+        assert refresh_events["ilist:open"].wait(10), "the failed issue refresh did not settle"
         failed_issues = get("/api/issues?state=open")
         assert failed_issues.get("refreshing") is False, failed_issues
         assert failed_issues["age"] >= 90 and failed_issues["warning"], failed_issues
@@ -236,40 +260,43 @@ with tempfile.TemporaryDirectory(prefix="board737-") as tmp:
         board.gh_cache["issue-pr-references"] = (time.time() - 1, cached_issue_references())
         board.issue_pr_references = lambda _fresh=False, with_meta=False: ({}, time.time() - 1, False)
         board.issue_branch_statuses = live_issue_branch_statuses
-        board.issue_branch_status_cache.update(key=None, at=0.0, statuses={}, failed=False, busy=False)
-        issue_release, branch_started, branch_release = threading.Event(), threading.Event(), threading.Event()
+        board.issue_branch_status_cache.update(key=None, at=0.0, statuses={}, failed=False, busy=False, checked_at=0.0)
+        branch_started, branch_release = threading.Event(), threading.Event()
+        cached_issues = [{"number": 737, "title": "saved issue", "state": "OPEN", "updatedAt": "2026-12-29T12:00:00Z"}]
 
-        def delayed_issue_refresh(_which):
-            issue_release.wait(3)
-            return [{"number": 737, "title": "fresh issue", "state": "OPEN", "updatedAt": "2026-12-30T12:00:00Z"}]
+        def cached_issue_state(_key, _ttl, _args, _fresh=False):
+            return cached_issues, time.time() - 91, False
 
         def held_branch_status(*_args, **_kwargs):
             branch_started.set()
-            branch_release.wait(3)
+            branch_release.wait()
             return SimpleNamespace(stdout="")
 
-        board.issue_rows = delayed_issue_refresh
+        board.gh_json_state = cached_issue_state
         board.subprocess.run = held_branch_status
         answers, response_ready = [], threading.Event()
 
         def issue_request():
             try:
-                answers.append(get("/api/issues?state=open"))
+                answers.append(get("/api/issues?state=open&fresh=1"))
             finally:
                 response_ready.set()
 
         worker = threading.Thread(target=issue_request)
         worker.start()
         try:
-            assert branch_started.wait(1), "cold branch-status lookup did not start"
-            returned_while_branch_pending = response_ready.wait(0.5)
+            assert branch_started.wait(5), "cold branch-status lookup did not start"
+            returned_while_branch_pending = response_ready.wait(2)
         finally:
             branch_release.set()
-            issue_release.set()
             worker.join(5)
         assert returned_while_branch_pending, "the cached issue response waited for branch-status lookup"
         assert len(answers) == 1 and answers[0]["refreshing"] is True, answers
         assert answers[0]["issues"][0]["title"] == "saved issue", answers
+        with board.issue_branch_status_condition:
+            assert board.issue_branch_status_condition.wait_for(
+                lambda: not board.issue_branch_status_cache["busy"], timeout=5
+            ), "the held branch status refresh did not settle"
     finally:
         server.shutdown()
         server.server_close()
@@ -278,5 +305,6 @@ issues_page = (ROOT / "chain/board/issues.html").read_text(encoding="utf-8")
 poll_lines = [line for line in issues_page.splitlines() if "listRefreshPolled" in line]
 assert any("if(r.refreshing&&!listRefreshPolled)" in line for line in poll_lines), poll_lines
 assert any("else if(!r.refreshing)" in line for line in poll_lines), poll_lines
+assert "scheduleDetailRefresh(n)" in issues_page, "issue details do not poll a pending branch status refresh"
 
 print("issue 737 board refresh: PASS")
