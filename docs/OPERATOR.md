@@ -323,7 +323,7 @@ pr-chain doctor --read-only   # refresh the board's diagnostic snapshot without 
 pr-chain permissions          # check the GitHub credential's permissions on the configured repo
 pr-chain clean 970            # remove leftover worktrees (never --force)
 pr-chain compare 74 --brief issue.md --command claude-sonnet-low --command claude-sonnet-medium --spend-limit 3
-pr-chain janitor              # preview cleanup of finished worktrees; --apply removes eligible worktrees
+pr-chain janitor --main-ref origin/trunk  # preview against trunk; add --apply to refresh it and remove eligible worktrees
 pr-chain path                 # where the kit's own files live
 ```
 
