@@ -1281,7 +1281,7 @@ def state(pick_pr=None):
     led = ledger_rows()
     out = dict(now=time.strftime("%H:%M:%S"), loop_on=loop_on, chain_on=chain_on, stop=(WORK / "STOP").exists(), steps=STEPS,
                log=[ln[:220] for ln in lines[-60:]], current=None, queue=pick_cache["rows"], pick_age=int(time.time() - pick_cache["at"]),
-               issue_ahead_pr=pick_cache["issue_ahead_pr"], issue_ahead=pick_cache["issue_ahead"])
+               issue_ahead_pr=pick_cache.get("issue_ahead_pr"), issue_ahead=pick_cache.get("issue_ahead", []))
     out["model_limits"] = model_limit_rows()
     out["threads"] = read_threads()
     out["processes"] = processes
