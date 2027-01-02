@@ -1779,7 +1779,7 @@ def gh_fetch(key, args):
     if callable(args):
         data = args()
     else:
-        list_read = key.startswith(("list:", "ilist:")) or key == "issue-pr-references"
+        list_read = key.startswith(("list:", "ilist:")) or key in ("repocounts", "issue-pr-references")
         data = json.loads(github.run(args, cwd=str(CHECKOUT), timeout=300 if list_read else 60, check=True).stdout or "null")
     gh_cache[key] = (time.time(), data)
     gh_errors.discard(key)
@@ -1812,7 +1812,7 @@ def gh_refresh(key, args):
         gh_busy.discard(key)
 
 
-STALE_MAX = 600  # a saved GitHub answer older than this is never shown first: the request waits for GitHub (the old answer is the fallback on a gh failure)
+STALE_MAX = 600  # detail and other non-list answers older than this wait for GitHub
 
 
 def gh_json(key, ttl, args, fresh=False):
@@ -1821,7 +1821,8 @@ def gh_json(key, ttl, args, fresh=False):
     the last good answer is reused."""
     hit = gh_cache.get(key)
     now = time.time()
-    if hit and not fresh and now - hit[0] < STALE_MAX:
+    list_read = key.startswith(("list:", "ilist:")) or key in ("repocounts", "issue-pr-references")
+    if hit and not fresh and (list_read or now - hit[0] < STALE_MAX):
         if now - hit[0] >= ttl and key not in gh_busy and now - gh_failed_at.get(key, 0) >= ttl:
             gh_errors.discard(key)
             gh_busy.add(key)
