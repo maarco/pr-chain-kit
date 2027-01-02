@@ -6,7 +6,7 @@ from pathlib import Path
 
 PROMPTS = Path(__file__).resolve().parents[1] / "prompts"
 # A test command in backticks that names no file, folder, placeholder or test name, so it runs everything.
-COMPLETE = re.compile(r"`(?:npx vitest(?: run)?|npm (?:run )?test|(?:[\w./{}]+ -m )?pytest(?: -[\w:=-]+)*)`")
+COMPLETE = re.compile(r"`(?:npx vitest(?: run)?|npm (?:run )?test|(?:[\w./{}]+ -m )?pytest)(?: --?[\w:=-]+)*`")
 
 
 class NoCompleteSuite(unittest.TestCase):
