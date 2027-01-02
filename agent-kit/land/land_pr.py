@@ -211,6 +211,13 @@ def started_after_ready(identity, ready_at):
     return started > ready
 
 
+def refresh_ready_event():
+    global ready_event_id, ready_at
+    event_id, event_at = latest_ready_event()
+    if event_id != ready_event_id and event_id != pre_ready_event_id:
+        ready_event_id, ready_at = event_id, event_at
+
+
 s = state()
 expected_base = s["baseRefName"]
 if s["state"] != "OPEN" or s["headRefOid"] != head:
@@ -276,10 +283,7 @@ if APPROVE_ONLY:
     if was_draft and (dod_required or ready_at):
         end = time.time() + 300
         while True:
-            if not ready_at:
-                ready_event_id, event_at = latest_ready_event()
-                if ready_event_id != pre_ready_event_id:
-                    ready_at = event_at
+            refresh_ready_event()
             s = state()
             if s["state"] != "OPEN" or s["headRefOid"] != head:
                 sys.exit(f"STOP: #{number} is {s['state']} at {s['headRefOid']}, expected OPEN at {head}")
@@ -315,10 +319,7 @@ while True:
     if s["mergeStateStatus"] in ("BEHIND", "DIRTY"):
         sys.exit(f"STOP: #{number} is {s['mergeStateStatus']}")
     if was_draft and (dod_required or ready_at):
-        if not ready_at:
-            ready_event_id, event_at = latest_ready_event()
-            if ready_event_id != pre_ready_event_id:
-                ready_at = event_at
+        refresh_ready_event()
         identity, conclusion, summary = latest_dod()
         fresh = started_after_ready(identity, ready_at)
         if fresh and conclusion and conclusion.upper() not in PASSING:
@@ -369,12 +370,8 @@ while True:
 
 def settled(s):
     """GitHub counts an approval, works out the merge state and reruns the readiness check some seconds late (#935)."""
-    global ready_at
     if was_draft and (dod_required or ready_at):
-        if not ready_at:
-            ready_event_id, event_at = latest_ready_event()
-            if ready_event_id != pre_ready_event_id:
-                ready_at = event_at
+        refresh_ready_event()
         identity, conclusion, _ = latest_dod()
         if not started_after_ready(identity, ready_at) or not conclusion:
             return False
@@ -408,6 +405,7 @@ if s["state"] == "OPEN" and s["headRefOid"] == head:
         sys.exit(f"STOP: #{number} is no longer ready to merge ({s['mergeStateStatus']}, {s.get('reviewDecision')})")
     ci_runs = check_urls(s, require_green(s))
     if was_draft and (dod_required or ready_at):
+        refresh_ready_event()
         identity, conclusion, summary = latest_dod()
         fresh = started_after_ready(identity, ready_at)
         if fresh and conclusion and conclusion.upper() not in PASSING:
